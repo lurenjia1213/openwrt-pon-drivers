@@ -9,6 +9,7 @@
 #include <linux/list.h>
 #include <linux/mutex.h>
 #include <linux/pcs/pcs-airoha.h>
+#include <linux/ratelimit.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
@@ -257,6 +258,7 @@ struct airoha_xpon_data_path_state {
 enum airoha_xpon_restart_reason {
 	AIROHA_XPON_RESTART_DEACTIVATE = 1,
 	AIROHA_XPON_RESTART_MBI_OVERRUN,
+	AIROHA_XPON_RESTART_AES_TIMEOUT,
 };
 
 struct airoha_xpon {
@@ -293,7 +295,8 @@ struct airoha_xpon {
 	int mac_irq;
 	int phy_irq;
 	atomic_t phy_events;
-	/* IRQ queues Deactivate; link_work performs the plain reset. */
+	struct ratelimit_state aes_restart_limit;
+	/* Only link_work may reset the MAC and synchronize the IRQ. */
 	atomic_t mac_restart_pending;
 	/* link_work handles TX-late resync under state_lock. */
 	atomic_t tx_resync_pending;
@@ -420,6 +423,7 @@ int airoha_xpon_replace_data_paths(
 int airoha_xpon_clear_data_path(struct airoha_xpon *xpon);
 void airoha_xpon_retry_data_paths(struct airoha_xpon *xpon);
 void airoha_xpon_clear_tconts(struct airoha_xpon *xpon);
+/* Caller holds state_lock; this function acquires ploam_lock. */
 unsigned int airoha_xpon_drain_ploamd(struct airoha_xpon *xpon);
 
 int airoha_xpon_crypto_init(struct airoha_xpon *xpon);

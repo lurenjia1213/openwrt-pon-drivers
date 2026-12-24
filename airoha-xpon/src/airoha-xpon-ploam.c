@@ -841,6 +841,9 @@ static int airoha_xpon_handle_key_control(struct airoha_xpon *xpon,
 			goto error;
 
 		ret = airoha_xpon_activate_data_key(xpon, data_key_index);
+		if (ret == -ETIMEDOUT && __ratelimit(&xpon->aes_restart_limit))
+			atomic_cmpxchg(&xpon->mac_restart_pending, 0,
+			               AIROHA_XPON_RESTART_AES_TIMEOUT);
 		if (ret)
 			goto error;
 		airoha_xpon_retire_other_data_key(xpon, data_key_index);
@@ -1104,7 +1107,8 @@ unsigned int airoha_xpon_drain_ploamd(struct airoha_xpon *xpon)
 {
 	unsigned int count;
 
-	/* T-CONT/GEM share a command port with manual data-path updates. */
+	/* State changes and T-CONT/GEM commands follow state_lock -> ploam_lock. */
+	lockdep_assert_held(&xpon->state_lock);
 	mutex_lock(&xpon->ploam_lock);
 	for (count = 0; count < AIROHA_XGPON_PLOAMD_MAX_DRAIN; count++) {
 		u8 message[AIROHA_XGPON_PLOAMD_BYTES];

@@ -422,6 +422,9 @@ static void airoha_xpon_link_work(struct work_struct *work)
 	mutex_lock(&xpon->state_lock);
 	if (xpon->stopping)
 		goto out_no_requeue;
+	/* Drain PLOAMd deferred by the threaded IRQ before lifecycle changes. */
+	if (!airoha_xpon_mode_is_epon(xpon->active_mode))
+		airoha_xpon_xgpon_drain_ploamd_locked(xpon);
 
 	if (ret) {
 		xpon->last_start_error = ret;
@@ -456,9 +459,17 @@ static void airoha_xpon_link_work(struct work_struct *work)
 	if (!airoha_xpon_mode_is_epon(xpon->active_mode)) {
 		int restart = atomic_xchg(&xpon->mac_restart_pending, 0);
 
-		if (restart)
-			airoha_xpon_xgpon_restart_mac(xpon, restart == AIROHA_XPON_RESTART_MBI_OVERRUN ?
-				"RX MBI overrun" : "OLT Deactivate");
+		switch (restart) {
+		case AIROHA_XPON_RESTART_DEACTIVATE:
+			airoha_xpon_xgpon_restart_mac(xpon, "OLT Deactivate");
+			break;
+		case AIROHA_XPON_RESTART_MBI_OVERRUN:
+			airoha_xpon_xgpon_restart_mac(xpon, "RX MBI overrun");
+			break;
+		case AIROHA_XPON_RESTART_AES_TIMEOUT:
+			airoha_xpon_xgpon_restart_mac(xpon, "AES key switch timeout");
+			break;
+		}
 		if (atomic_xchg(&xpon->data_path_retry_pending, 0))
 			airoha_xpon_retry_data_paths(xpon);
 	}
@@ -592,6 +603,8 @@ static int airoha_xpon_probe(struct platform_device *pdev)
 	xpon->dev = dev;
 	mutex_init(&xpon->state_lock);
 	mutex_init(&xpon->ploam_lock);
+	/* Keep the per-device recovery budget across MAC resets. */
+	ratelimit_state_init(&xpon->aes_restart_limit, 10 * HZ, 1);
 	INIT_LIST_HEAD(&xpon->netlink_node);
 	INIT_WORK(&xpon->start_work, airoha_xpon_start_work);
 	INIT_DELAYED_WORK(&xpon->link_work, airoha_xpon_link_work);
