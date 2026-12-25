@@ -805,8 +805,9 @@ airoha_xpon_epon_send_register_request_fast_locked(struct airoha_xpon *xpon)
 	 */
 	/* writel() orders timestamp and state updates before the MPCP command. */
 	airoha_epon_write(xpon, AIROHA_EPON_LLID_DISCOVERY_CTRL, command);
-	WRITE_ONCE(xpon->epon.requests_since_message,
-	           xpon->epon.requests_since_message + 1);
+	if (xpon->epon.requests_since_message < UINT_MAX)
+		WRITE_ONCE(xpon->epon.requests_since_message,
+		           xpon->epon.requests_since_message + 1);
 	atomic_inc(&xpon->epon.register_request_count);
 }
 
@@ -1028,8 +1029,8 @@ void airoha_xpon_epon_drain_events_locked(struct airoha_xpon *xpon)
 		spin_unlock_irqrestore(&xpon->epon.lock, flags);
 		dev_info_ratelimited(
 			xpon->dev,
-			"EPON Register Request completed: requests=%d\n",
-			atomic_read(&xpon->epon.register_request_count));
+			"EPON Register Request completed: requests=%u\n",
+			(u32)atomic_read(&xpon->epon.register_request_count));
 	}
 	if (events & AIROHA_EPON_INT_LLID0_REGISTER)
 		airoha_xpon_epon_handle_register(xpon);
@@ -1053,7 +1054,8 @@ void airoha_xpon_epon_drain_events_locked(struct airoha_xpon *xpon)
 				xpon->epon.registered_timeout_streak = 0;
 				xpon->epon.tx_rearm_count = 0;
 			}
-			xpon->epon.registered_timeout_streak++;
+			if (xpon->epon.registered_timeout_streak < UINT_MAX)
+				xpon->epon.registered_timeout_streak++;
 			if (xpon->epon.registered_timeout_streak >=
 			    AIROHA_EPON_TX_WEDGE_TIMEOUTS) {
 				xpon->epon.frontend_reset_pending = true;

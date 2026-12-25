@@ -265,7 +265,8 @@ static void airoha_xpon_count_mbi_overrun(struct airoha_xpon *xpon)
 	}
 
 	/* Equality schedules one restart per window, even during an IRQ storm. */
-	if (++xpon->mbi_overrun_in_window == rx_mbi_threshold)
+	if (xpon->mbi_overrun_in_window < UINT_MAX &&
+	    ++xpon->mbi_overrun_in_window == rx_mbi_threshold)
 		atomic_cmpxchg(&xpon->mac_restart_pending, 0,
 		               AIROHA_XPON_RESTART_MBI_OVERRUN);
 }
@@ -739,9 +740,9 @@ static void airoha_xpon_xgpon_recover_no_sync(struct airoha_xpon *xpon,
 	}
 
 	xpon->stats.no_ready_recovery_count++;
-	full_reinit = (xpon->stats.no_ready_recovery_count + 3) %
+	full_reinit = xpon->stats.no_ready_recovery_count %
 	                      AIROHA_XPON_FULL_REINIT_PERIOD ==
-	              0;
+	              2;
 	airoha_xpon_xgpon_stop_rx(xpon);
 	if (full_reinit) {
 		airoha_xpon_xgpon_hold_digital_rx_reset(xpon);
