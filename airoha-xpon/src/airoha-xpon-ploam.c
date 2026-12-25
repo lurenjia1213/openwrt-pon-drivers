@@ -14,6 +14,7 @@ void airoha_xpon_disarm_upstream(struct airoha_xpon *xpon, const char *reason)
 {
 	int ret;
 
+	lockdep_assert_held(&xpon->state_lock);
 	/* The external burst gate covers software PLOAMu and MAC O2/O4 replies. */
 	WRITE_ONCE(xpon->tx_armed, false);
 	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_INT_ENABLE,
@@ -33,6 +34,7 @@ int airoha_xpon_try_arm_upstream(struct airoha_xpon *xpon)
 	u32 sync_state;
 	int ret;
 
+	lockdep_assert_held(&xpon->state_lock);
 	if (READ_ONCE(xpon->tx_armed))
 		return 0;
 	if (READ_ONCE(xpon->stopping) || !xpon->optical_signal ||
@@ -71,6 +73,12 @@ int airoha_xpon_try_arm_upstream(struct airoha_xpon *xpon)
 		airoha_xgpon_update_bits(xpon, AIROHA_XGPON_INT_ENABLE,
 		                         AIROHA_XGPON_INT_TX_ERROR, 0);
 		return ret;
+	}
+	if (READ_ONCE(xpon->stopping)) {
+		airoha_xgpon_update_bits(xpon, AIROHA_XGPON_INT_ENABLE,
+		                         AIROHA_XGPON_INT_TX_ERROR, 0);
+		airoha_pon_frontend_set_tx_enable(xpon->frontend, false);
+		return 0;
 	}
 	WRITE_ONCE(xpon->tx_armed, true);
 	airoha_xpon_update_omci_link(xpon);

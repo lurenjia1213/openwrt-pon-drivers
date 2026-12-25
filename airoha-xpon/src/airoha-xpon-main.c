@@ -242,7 +242,13 @@ static void airoha_xpon_controller_stop(void *priv)
 		airoha_pon_frontend_set_tx_enable(xpon->frontend, false);
 		airoha_xpon_epon_mask_irqs(xpon);
 	} else {
-		airoha_xpon_disarm_upstream(xpon, "netdev-stop-early");
+		/*
+		 * Avoid unlocked INT_ENABLE RMW and state_lock-protected OMCI link
+		 * access here: mask_irqs() zeroes INT_ENABLE directly, and
+		 * netdev-stop-final finishes full disarm under state_lock.
+		 */
+		WRITE_ONCE(xpon->tx_armed, false);
+		airoha_pon_frontend_set_tx_enable(xpon->frontend, false);
 		airoha_xpon_xgpon_mask_irqs(xpon);
 	}
 	synchronize_irq(xpon->mac_irq);

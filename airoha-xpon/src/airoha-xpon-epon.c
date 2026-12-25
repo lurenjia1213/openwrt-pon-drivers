@@ -591,6 +591,10 @@ static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
 	ret = airoha_xpon_epon_arm_tx(xpon);
 	if (ret)
 		return ret;
+	if (READ_ONCE(xpon->stopping)) {
+		airoha_pon_frontend_set_tx_enable(xpon->frontend, false);
+		return -ESHUTDOWN;
+	}
 	WRITE_ONCE(xpon->tx_armed, true);
 
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE2, 0x1fff);
