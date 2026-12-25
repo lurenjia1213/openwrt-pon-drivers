@@ -254,6 +254,8 @@ struct airoha_xpon_data_path_state {
 	struct airoha_xpon_data_path_entry entries[AIROHA_XPON_MAX_DATA_PATHS];
 	/* OMCI paths wait here until PLOAM assigns every unicast Alloc-ID. */
 	struct airoha_xpon_data_path_entry pending[AIROHA_XPON_MAX_DATA_PATHS];
+	/* Scratch buffer serialized by state_lock to keep apply off the stack. */
+	struct airoha_xpon_data_path_entry staging[AIROHA_XPON_MAX_DATA_PATHS];
 	u8 count;
 	u8 pending_count;
 	/* The first mapping serves status reporting and EPON's single LLID. */

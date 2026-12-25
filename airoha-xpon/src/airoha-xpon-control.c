@@ -227,7 +227,7 @@ static ssize_t data_path_store(struct device *dev,
                                size_t count)
 {
 	struct airoha_xpon *xpon = dev_get_drvdata(dev);
-	struct airoha_xpon_data_path_entry paths[AIROHA_XPON_MAX_DATA_PATHS];
+	struct airoha_xpon_data_path_entry *paths;
 	char *input, *cursor, *token;
 	unsigned int alloc_id, gem_id, vlan_id;
 	unsigned int pbit_mask, multicast;
@@ -246,6 +246,12 @@ static ssize_t data_path_store(struct device *dev,
 		input = kstrdup(buf + strlen("replace "), GFP_KERNEL);
 		if (!input)
 			return -ENOMEM;
+		paths = kcalloc(AIROHA_XPON_MAX_DATA_PATHS, sizeof(*paths),
+		                GFP_KERNEL);
+		if (!paths) {
+			kfree(input);
+			return -ENOMEM;
+		}
 		cursor = input;
 		while ((token = strsep(&cursor, " \t\n"))) {
 			if (!*token)
@@ -271,6 +277,7 @@ static ssize_t data_path_store(struct device *dev,
 			    gem_id > 0xffff ||
 			    (vlan_id > 4094 && vlan_id != AIROHA_PON_VID_ANY) ||
 			    !pbit_mask || pbit_mask > 0xff) {
+				kfree(paths);
 				kfree(input);
 				return -EINVAL;
 			}
@@ -283,6 +290,7 @@ static ssize_t data_path_store(struct device *dev,
 		}
 		kfree(input);
 		ret = airoha_xpon_replace_data_paths(xpon, paths, path_count);
+		kfree(paths);
 		return ret ? ret : count;
 	}
 	if (sscanf(buf, "%u %u", &alloc_id, &gem_id) != 2 ||

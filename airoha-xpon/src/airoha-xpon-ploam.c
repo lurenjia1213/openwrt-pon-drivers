@@ -5,6 +5,7 @@
 #include <linux/netdevice.h>
 #include <linux/random.h>
 #include <linux/overflow.h>
+#include <linux/slab.h>
 #include <linux/unaligned.h>
 
 #include "airoha-xpon-omci.h"
@@ -301,8 +302,8 @@ static int airoha_xpon_apply_data_paths_locked(
 	struct airoha_xpon *xpon,
 	const struct airoha_xpon_data_path_entry *requested, unsigned int count)
 {
-	struct airoha_xpon_data_path_entry next[AIROHA_XPON_MAX_DATA_PATHS];
-	struct airoha_pon_flow_config flows[AIROHA_XPON_MAX_DATA_PATHS];
+	struct airoha_xpon_data_path_entry *next = xpon->data_path.staging;
+	struct airoha_pon_flow_config *flows;
 	unsigned int flow_count = 0;
 	unsigned int i, j;
 	int ret = 0;
@@ -310,6 +311,10 @@ static int airoha_xpon_apply_data_paths_locked(
 	lockdep_assert_held(&xpon->state_lock);
 	if (!xpon->mac_initialized || xpon->onu_state != AIROHA_XGPON_O5)
 		return -ENOLINK;
+
+	flows = kcalloc(count, sizeof(*flows), GFP_KERNEL);
+	if (!flows)
+		return -ENOMEM;
 
 	mutex_lock(&xpon->ploam_lock);
 	/*
@@ -334,8 +339,9 @@ static int airoha_xpon_apply_data_paths_locked(
 				dev_info(xpon->dev,
 				         "data paths deferred: count=%u, Alloc-ID %u not assigned by PLOAM\n",
 				         count, next[i].alloc_id);
-			memcpy(xpon->data_path.pending, requested,
-			       sizeof(requested[0]) * count);
+			if (requested != xpon->data_path.pending)
+				memcpy(xpon->data_path.pending, requested,
+				       sizeof(requested[0]) * count);
 			WRITE_ONCE(xpon->data_path.pending_count, count);
 			ret = -EAGAIN;
 			goto out_ploam;
@@ -396,6 +402,7 @@ static int airoha_xpon_apply_data_paths_locked(
 
 out_ploam:
 	mutex_unlock(&xpon->ploam_lock);
+	kfree(flows);
 	return ret;
 }
 
@@ -436,7 +443,6 @@ int airoha_xpon_replace_data_paths(
 
 void airoha_xpon_retry_data_paths(struct airoha_xpon *xpon)
 {
-	struct airoha_xpon_data_path_entry pending[AIROHA_XPON_MAX_DATA_PATHS];
 	unsigned int count = xpon->data_path.pending_count;
 	int ret;
 
@@ -444,8 +450,8 @@ void airoha_xpon_retry_data_paths(struct airoha_xpon *xpon)
 	if (!count)
 		return;
 
-	memcpy(pending, xpon->data_path.pending, sizeof(pending[0]) * count);
-	ret = airoha_xpon_apply_data_paths_locked(xpon, pending, count);
+	ret = airoha_xpon_apply_data_paths_locked(xpon, xpon->data_path.pending,
+	                                          count);
 	if (ret) {
 		if (ret != -EAGAIN)
 			dev_warn(xpon->dev, "deferred data paths failed: %d\n",
