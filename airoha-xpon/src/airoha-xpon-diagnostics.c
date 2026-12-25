@@ -665,6 +665,7 @@ static ssize_t pon_recover_tx_write(struct file *file,
                                     loff_t *offset)
 {
 	struct airoha_xpon *xpon = file->private_data;
+	bool reload;
 	char input[8];
 
 	if (!count || count >= sizeof(input))
@@ -674,13 +675,26 @@ static ssize_t pon_recover_tx_write(struct file *file,
 	input[count] = '\0';
 
 	if (input[0] == '2')
-		WRITE_ONCE(xpon->epon.frontend_reload_forced, true);
+		reload = true;
 	else if (input[0] == '1' || input[0] == 'y' || input[0] == 'Y')
-		WRITE_ONCE(xpon->epon.frontend_reset_forced, true);
+		reload = false;
 	else
 		return -EINVAL;
 
+	mutex_lock(&xpon->state_lock);
+	if (xpon->stopping || xpon->lifecycle == AIROHA_XPON_STOPPED ||
+	    !xpon->active_mode_valid ||
+	    !airoha_xpon_mode_is_epon(xpon->active_mode)) {
+		mutex_unlock(&xpon->state_lock);
+		return -ENOLINK;
+	}
+	if (reload)
+		WRITE_ONCE(xpon->epon.frontend_reload_forced, true);
+	else
+		WRITE_ONCE(xpon->epon.frontend_reset_forced, true);
 	mod_delayed_work(system_wq, &xpon->link_work, 0);
+	mutex_unlock(&xpon->state_lock);
+
 	return count;
 }
 

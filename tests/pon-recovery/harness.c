@@ -160,6 +160,7 @@ static int reset_world(void)
     initial_prepare_writes = i2c_writes;
     CHECK(airoha_xpon_epon_start_mac(&X) == 0);
     CHECK(X.tx_armed && EN.tx_gate_enabled);
+    X.lifecycle = AIROHA_XPON_PROTOCOL_ACTIVATING;
     X.rx_active = true;
     X.epon.pcs_synced = true;
     prepare_calls = 0;

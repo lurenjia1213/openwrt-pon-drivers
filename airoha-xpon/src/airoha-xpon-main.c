@@ -145,7 +145,6 @@ static void airoha_xpon_start_work(struct work_struct *work)
 {
 	struct airoha_xpon *xpon =
 		container_of(work, struct airoha_xpon, start_work);
-	bool start_monitor = false;
 	int ret;
 
 	mutex_lock(&xpon->state_lock);
@@ -173,14 +172,12 @@ static void airoha_xpon_start_work(struct work_struct *work)
 			        "initial PON line/PMA configuration failed: %d; BEN remains disabled\n",
 			        ret);
 		} else if (!xpon->stopping) {
-			start_monitor = true;
+			schedule_delayed_work(&xpon->link_work, 0);
 		}
 	}
 
 out_unlock:
 	mutex_unlock(&xpon->state_lock);
-	if (start_monitor)
-		schedule_delayed_work(&xpon->link_work, 0);
 }
 
 static int airoha_xpon_controller_start(void *priv)
@@ -193,7 +190,7 @@ static int airoha_xpon_controller_start(void *priv)
 	 * that critical section.
 	 */
 	mutex_lock(&xpon->state_lock);
-	if (xpon->lifecycle != AIROHA_XPON_STOPPED) {
+	if (!xpon->stopping || xpon->lifecycle != AIROHA_XPON_STOPPED) {
 		ret = -EBUSY;
 		goto out_unlock;
 	}
@@ -205,9 +202,9 @@ static int airoha_xpon_controller_start(void *priv)
 		xpon->last_start_error = ret;
 		goto out_unlock;
 	}
-	xpon->stopping = false;
-	xpon->active_mode = xpon->configured_mode;
-	xpon->active_mode_valid = true;
+	WRITE_ONCE(xpon->stopping, false);
+	WRITE_ONCE(xpon->active_mode, xpon->configured_mode);
+	WRITE_ONCE(xpon->active_mode_valid, true);
 	xpon->identity.active_identity = xpon->identity.pending_identity;
 	xpon->last_start_error = 0;
 	atomic_set(&xpon->phy_events, 0);
@@ -216,14 +213,14 @@ static int airoha_xpon_controller_start(void *priv)
 	atomic_set(&xpon->data_path_retry_pending, 0);
 	atomic_set(&xpon->epon.pending_events, 0);
 	atomic_set(&xpon->epon.pending_error_events, 0);
+	if (!schedule_work(&xpon->start_work)) {
+		WRITE_ONCE(xpon->stopping, true);
+		WRITE_ONCE(xpon->active_mode_valid, false);
+		ret = -EBUSY;
+	}
 out_unlock:
 	mutex_unlock(&xpon->state_lock);
-	if (ret)
-		return ret;
-
-	if (!schedule_work(&xpon->start_work))
-		return -EBUSY;
-	return 0;
+	return ret;
 }
 
 static void airoha_xpon_controller_stop(void *priv)
@@ -420,13 +417,16 @@ static void airoha_xpon_link_work(struct work_struct *work)
 	struct airoha_pon_frontend_signal_status optical = {};
 	unsigned long delay = msecs_to_jiffies(AIROHA_XPON_LINK_POLL_MS);
 	u32 phy_events = atomic_xchg(&xpon->phy_events, 0);
-	bool requeue;
 	int ret;
+
+	if (READ_ONCE(xpon->stopping))
+		return;
 
 	/* Provider sampling may sleep and runs outside state_lock. */
 	ret = airoha_pon_frontend_get_signal_status(xpon->frontend, &optical);
 	mutex_lock(&xpon->state_lock);
-	if (xpon->stopping)
+	/* Ignore stray schedules before start_work prepares the frontend. */
+	if (xpon->stopping || xpon->lifecycle == AIROHA_XPON_STOPPED)
 		goto out_no_requeue;
 	/* Drain events deferred by the threaded IRQ before lifecycle changes. */
 	if (airoha_xpon_mode_is_epon(xpon->active_mode))
@@ -490,11 +490,8 @@ static void airoha_xpon_link_work(struct work_struct *work)
 out_requeue:
 	if (!airoha_xpon_mode_is_epon(xpon->active_mode))
 		airoha_xpon_xgpon_counters_update(xpon);
-	requeue = !xpon->stopping;
-	mutex_unlock(&xpon->state_lock);
-	if (requeue)
+	if (!xpon->stopping)
 		schedule_delayed_work(&xpon->link_work, delay);
-	return;
 
 out_no_requeue:
 	mutex_unlock(&xpon->state_lock);
