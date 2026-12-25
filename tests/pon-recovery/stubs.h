@@ -55,6 +55,7 @@ static inline int atomic_xchg(int *p, int value) { int old = *p; *p = value; ret
 #define airoha_xpon_epon_los(...) (false)
 #define airoha_xpon_xgpon_los(...) (false)
 #define airoha_xpon_leds_update(...) ((void)0)
+#define airoha_xpon_prepare_frontend_locked(...) (0)
 #define airoha_xpon_handle_optical_loss_locked(...) (false)
 #define airoha_xpon_xgpon_advance(...) ((void)0)
 #define airoha_xpon_xgpon_drain_ploamd_locked(...) ((void)0)

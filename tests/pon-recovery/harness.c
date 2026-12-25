@@ -100,6 +100,7 @@ struct airoha_xpon {
     struct mutex state_lock;
     enum airoha_xpon_mode active_mode;
     bool tx_armed, rx_active, pcs_profile_valid, mac_initialized, stopping, optical_signal;
+    bool frontend_prepared, frontend_fatal_error;
     int lifecycle, last_start_error, phy_events, mac_restart_pending, mac_irq;
     int data_path_retry_pending, sn_exchange_pending, emergency_stop_pending, serial_enable_pending;
     struct {
@@ -157,6 +158,7 @@ static int reset_world(void)
     i2c_fail_from = -1;
     jiffies = 1000;
     CHECK(airoha_pon_frontend_prepare(&FE, MODE.frontend_mode) == 0);
+    X.frontend_prepared = true;
     initial_prepare_writes = i2c_writes;
     CHECK(airoha_xpon_epon_start_mac(&X) == 0);
     CHECK(X.tx_armed && EN.tx_gate_enabled);

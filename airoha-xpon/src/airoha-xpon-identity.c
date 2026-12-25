@@ -67,6 +67,8 @@ int airoha_xpon_identity_init(struct device *dev, struct airoha_xpon *xpon)
 		} else {
 			identity = nvmem_cell_read(cell, &identity_len);
 			if (IS_ERR(identity)) {
+				if (PTR_ERR(identity) == -EPROBE_DEFER)
+					return -EPROBE_DEFER;
 				dev_warn(
 					dev,
 					"failed to read the default PON serial: %pe\n",

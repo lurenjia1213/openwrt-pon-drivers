@@ -100,9 +100,12 @@ static int airoha_xpon_prepare_frontend_locked(struct airoha_xpon *xpon)
 	int ret;
 
 	mode = airoha_xpon_mode_info(xpon->active_mode);
-	if (!mode || !mode->mac_supported)
+	if (!mode || !mode->mac_supported) {
+		xpon->frontend_fatal_error = true;
 		return -EOPNOTSUPP;
+	}
 
+	xpon->frontend_prepared = false;
 	ret = airoha_pon_frontend_set_tx_enable(xpon->frontend, false);
 	if (ret)
 		return ret;
@@ -111,8 +114,14 @@ static int airoha_xpon_prepare_frontend_locked(struct airoha_xpon *xpon)
 	if (ret)
 		return ret;
 	ret = airoha_pon_frontend_prepare(xpon->frontend, mode->frontend_mode);
-	if (ret)
+	if (ret) {
+		if (ret == -EBADMSG || ret == -ENOENT || ret == -ENODATA ||
+		    ret == -EOPNOTSUPP)
+			xpon->frontend_fatal_error = true;
 		return ret;
+	}
+	xpon->frontend_prepared = true;
+	xpon->frontend_fatal_error = false;
 
 	if (airoha_xpon_mode_is_epon(xpon->active_mode)) {
 		airoha_xpon_epon_mask_irqs(xpon);
@@ -160,6 +169,10 @@ static void airoha_xpon_start_work(struct work_struct *work)
 		xpon->last_start_error = ret;
 		xpon->lifecycle = AIROHA_XPON_ERROR;
 		dev_err(xpon->dev, "PON RX startup failed: %d\n", ret);
+		if (!xpon->stopping && !xpon->frontend_fatal_error)
+			schedule_delayed_work(
+				&xpon->link_work,
+				msecs_to_jiffies(AIROHA_XPON_RETRAIN_RETRY_MS));
 	} else if (!xpon->stopping) {
 		/*
 		 * PMA and digital PHY initialization precede LOS/RX_RDY polling.
@@ -171,6 +184,11 @@ static void airoha_xpon_start_work(struct work_struct *work)
 			dev_err(xpon->dev,
 			        "initial PON line/PMA configuration failed: %d; BEN remains disabled\n",
 			        ret);
+			if (!xpon->stopping)
+				schedule_delayed_work(
+					&xpon->link_work,
+					msecs_to_jiffies(
+						AIROHA_XPON_RETRAIN_RETRY_MS));
 		} else if (!xpon->stopping) {
 			schedule_delayed_work(&xpon->link_work, 0);
 		}
@@ -205,6 +223,8 @@ static int airoha_xpon_controller_start(void *priv)
 	WRITE_ONCE(xpon->stopping, false);
 	WRITE_ONCE(xpon->active_mode, xpon->configured_mode);
 	WRITE_ONCE(xpon->active_mode_valid, true);
+	xpon->frontend_prepared = false;
+	xpon->frontend_fatal_error = false;
 	xpon->identity.active_identity = xpon->identity.pending_identity;
 	xpon->last_start_error = 0;
 	atomic_set(&xpon->phy_events, 0);
@@ -290,6 +310,8 @@ static void airoha_xpon_controller_stop(void *priv)
 		dev_warn_ratelimited(
 			xpon->dev,
 			"failed to unprepare optical frontend; physical TX gate remains disabled\n");
+	xpon->frontend_prepared = false;
+	xpon->frontend_fatal_error = false;
 	WRITE_ONCE(xpon->optical_signal, false);
 	xpon->rx_active = false;
 	WRITE_ONCE(xpon->service_ready, false);
@@ -443,6 +465,19 @@ static void airoha_xpon_link_work(struct work_struct *work)
 	/* Ignore stray schedules before start_work prepares the frontend. */
 	if (xpon->stopping || xpon->lifecycle == AIROHA_XPON_STOPPED)
 		goto out_no_requeue;
+	if (!xpon->frontend_prepared) {
+		if (xpon->frontend_fatal_error)
+			goto out_no_requeue;
+		ret = airoha_xpon_prepare_frontend_locked(xpon);
+		if (ret) {
+			xpon->last_start_error = ret;
+			xpon->lifecycle = AIROHA_XPON_ERROR;
+			if (xpon->frontend_fatal_error)
+				goto out_no_requeue;
+			delay = msecs_to_jiffies(AIROHA_XPON_RETRAIN_RETRY_MS);
+			goto out_requeue;
+		}
+	}
 	/* Drain events deferred by the threaded IRQ before lifecycle changes. */
 	if (airoha_xpon_mode_is_epon(xpon->active_mode))
 		airoha_xpon_epon_drain_events_locked(xpon);

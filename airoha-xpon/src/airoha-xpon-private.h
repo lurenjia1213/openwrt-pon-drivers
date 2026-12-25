@@ -318,6 +318,8 @@ struct airoha_xpon {
 	u16 onu_id;
 	u32 eqd; /* Cached hardware register value, including mode scaling. */
 	bool optical_signal;
+	bool frontend_prepared;
+	bool frontend_fatal_error;
 	/* The PCS profile identifies retained PMA calibration and line rate. */
 	enum airoha_pcs_pon_mode pcs_profile;
 	bool pcs_profile_valid;
