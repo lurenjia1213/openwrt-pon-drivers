@@ -100,9 +100,10 @@ struct airoha_xpon {
     struct mutex state_lock;
     enum airoha_xpon_mode active_mode;
     bool tx_armed, rx_active, pcs_profile_valid, mac_initialized, stopping, optical_signal;
-    int lifecycle, last_start_error, phy_events, mac_restart_pending;
+    int lifecycle, last_start_error, phy_events, mac_restart_pending, mac_irq;
     int data_path_retry_pending, sn_exchange_pending, emergency_stop_pending, serial_enable_pending;
     struct {
+        spinlock_t lock;
         bool frontend_reset_pending, frontend_reset_forced, frontend_reload_forced;
         bool pcs_synced, discovery_seen;
         unsigned int tx_rearm_count, frontend_reset_count, registered_timeout_streak;

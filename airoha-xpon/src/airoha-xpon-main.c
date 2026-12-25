@@ -603,6 +603,7 @@ static int airoha_xpon_probe(struct platform_device *pdev)
 	xpon->dev = dev;
 	mutex_init(&xpon->state_lock);
 	mutex_init(&xpon->ploam_lock);
+	spin_lock_init(&xpon->epon.lock);
 	/* Keep the per-device recovery budget across MAC resets. */
 	ratelimit_state_init(&xpon->aes_restart_limit, 10 * HZ, 1);
 	INIT_LIST_HEAD(&xpon->netlink_node);

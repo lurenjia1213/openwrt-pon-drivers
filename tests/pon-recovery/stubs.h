@@ -15,6 +15,12 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef int16_t 
 struct mutex { int held; };
 static inline void mutex_lock(struct mutex *m) { m->held++; }
 static inline void mutex_unlock(struct mutex *m) { m->held--; }
+typedef struct { int held; } spinlock_t;
+#define spin_lock(s) ((s)->held++)
+#define spin_unlock(s) ((s)->held--)
+#define spin_lock_irqsave(s, f) do { (f) = 0; (s)->held++; } while (0)
+#define spin_unlock_irqrestore(s, f) do { (void)(f); (s)->held--; } while (0)
+#define synchronize_hardirq(irq) ((void)(irq))
 struct work_struct { int unused; };
 struct delayed_work { struct work_struct work; int queued; unsigned long delay; };
 #define container_of(p, t, member) ((t *)((char *)(p) - offsetof(t, member)))

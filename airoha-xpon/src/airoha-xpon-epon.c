@@ -116,6 +116,8 @@
 #define AIROHA_EPON_INT_MPCP_TIMEOUT      BIT(14)
 #define AIROHA_EPON_INT_REGISTER_REQ_DONE BIT(24)
 #define AIROHA_EPON_INT_REGISTER_ACK_DONE BIT(25)
+/* Internal synthetic bit asking the IRQ thread to log a Discovery deferral. */
+#define AIROHA_EPON_EVENT_TX_DEFERRED     BIT(31)
 #define AIROHA_EPON_INT_LINE_MASK                                           \
 	(AIROHA_EPON_INT_DISCOVERY_GATE | AIROHA_EPON_INT_LLID0_REGISTER |  \
 	 AIROHA_EPON_INT_MPCP_TIMEOUT | AIROHA_EPON_INT_REGISTER_REQ_DONE | \
@@ -349,12 +351,23 @@ void airoha_xpon_epon_debug_mac(struct airoha_xpon *xpon, struct seq_file *m)
 	           xpon->epon.frontend_reset_count);
 }
 
-static void airoha_xpon_epon_set_discovery_state(struct airoha_xpon *xpon,
-                                                 u32 state)
+static void airoha_xpon_epon_set_discovery_state_locked(struct airoha_xpon *xpon,
+                                                        u32 state)
 {
+	lockdep_assert_held(&xpon->epon.lock);
 	airoha_epon_update_bits(xpon, AIROHA_EPON_LLID0_DISCOVERY_STATUS,
 	                        AIROHA_EPON_DISCOVERY_STATE,
 	                        FIELD_PREP(AIROHA_EPON_DISCOVERY_STATE, state));
+}
+
+static void airoha_xpon_epon_set_discovery_state(struct airoha_xpon *xpon,
+                                                 u32 state)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&xpon->epon.lock, flags);
+	airoha_xpon_epon_set_discovery_state_locked(xpon, state);
+	spin_unlock_irqrestore(&xpon->epon.lock, flags);
 }
 
 static int airoha_xpon_epon_wait_mac_table(struct airoha_xpon *xpon)
@@ -397,6 +410,8 @@ static int airoha_xpon_epon_program_mac(struct airoha_xpon *xpon)
 
 static void airoha_xpon_epon_reset_registration(struct airoha_xpon *xpon)
 {
+	unsigned long flags;
+
 	if (xpon->epon.registered_since) {
 		xpon->epon.last_registration_lifetime =
 			jiffies - xpon->epon.registered_since;
@@ -408,40 +423,52 @@ static void airoha_xpon_epon_reset_registration(struct airoha_xpon *xpon)
 	xpon->service_ready = false;
 	xpon->data_path.count = 0;
 	xpon->data_path.configured = false;
+
+	spin_lock_irqsave(&xpon->epon.lock, flags);
 	xpon->epon.llid = 0;
 	xpon->epon.llid_valid = false;
 	xpon->epon.discovery_retry = 0;
 	xpon->epon.tx_deferrals = 0;
 	xpon->epon.denied_until = 0;
-	xpon->epon.mpcp_state = AIROHA_EPON_MPCP_REGISTERING;
+	WRITE_ONCE(xpon->epon.mpcp_state, AIROHA_EPON_MPCP_REGISTERING);
 	xpon->lifecycle = AIROHA_XPON_PROTOCOL_ACTIVATING;
-	airoha_xpon_epon_set_discovery_state(xpon,
-	                                     AIROHA_EPON_STATE_UNREGISTERED);
-	airoha_xpon_epon_set_discovery_state(xpon,
-	                                     AIROHA_EPON_STATE_REGISTERING);
+	airoha_xpon_epon_set_discovery_state_locked(
+		xpon, AIROHA_EPON_STATE_UNREGISTERED);
+	airoha_xpon_epon_set_discovery_state_locked(
+		xpon, AIROHA_EPON_STATE_REGISTERING);
+	spin_unlock_irqrestore(&xpon->epon.lock, flags);
+
 	airoha_xpon_leds_update(xpon);
 }
 
 static void airoha_xpon_epon_enter_denied(struct airoha_xpon *xpon)
 {
+	unsigned long flags;
+
 	airoha_xpon_epon_reset_registration(xpon);
-	xpon->epon.mpcp_state = AIROHA_EPON_MPCP_DENIED;
+	spin_lock_irqsave(&xpon->epon.lock, flags);
+	WRITE_ONCE(xpon->epon.mpcp_state, AIROHA_EPON_MPCP_DENIED);
 	xpon->epon.denied_until =
 		jiffies + msecs_to_jiffies(AIROHA_EPON_NACK_SILENT_MS);
+	spin_unlock_irqrestore(&xpon->epon.lock, flags);
 }
 
 static void airoha_xpon_epon_send_deregister(struct airoha_xpon *xpon)
 {
+	unsigned long flags;
 	u32 command;
 
-	if (xpon->epon.mpcp_state != AIROHA_EPON_MPCP_REGISTERED)
-		return;
-
-	command = FIELD_PREP(AIROHA_EPON_DISCOVERY_LLID, xpon->epon.channel) |
-	          AIROHA_EPON_DISCOVERY_REQ_FLAG |
-	          FIELD_PREP(AIROHA_EPON_DISCOVERY_COMMAND,
-	                     AIROHA_EPON_COMMAND_NORMAL_REQUEST);
-	airoha_epon_write(xpon, AIROHA_EPON_LLID_DISCOVERY_CTRL, command);
+	spin_lock_irqsave(&xpon->epon.lock, flags);
+	if (xpon->epon.mpcp_state == AIROHA_EPON_MPCP_REGISTERED) {
+		command = FIELD_PREP(AIROHA_EPON_DISCOVERY_LLID,
+		                     xpon->epon.channel) |
+		          AIROHA_EPON_DISCOVERY_REQ_FLAG |
+		          FIELD_PREP(AIROHA_EPON_DISCOVERY_COMMAND,
+		                     AIROHA_EPON_COMMAND_NORMAL_REQUEST);
+		airoha_epon_write(xpon, AIROHA_EPON_LLID_DISCOVERY_CTRL,
+		                  command);
+	}
+	spin_unlock_irqrestore(&xpon->epon.lock, flags);
 }
 
 /* A transient recovery error can leave the frontend unprepared for MAC restart. */
@@ -472,8 +499,16 @@ static int airoha_xpon_epon_arm_tx(struct airoha_xpon *xpon)
 
 static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
 {
+	unsigned long flags;
 	u32 tx_cal;
 	int ret;
+
+	WRITE_ONCE(xpon->mac_initialized, false);
+	WRITE_ONCE(xpon->tx_armed, false);
+	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE, 0);
+	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE2, 0);
+	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE3, 0);
+	synchronize_hardirq(xpon->mac_irq);
 
 	/* epon_mac_reset() pulses RSTCTRL1[31] before holding SSR3[10]. */
 	regmap_set_bits(xpon->scu, AIROHA_SCU_RSTCTRL1,
@@ -488,7 +523,6 @@ static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
 	airoha_epon_write(xpon, AIROHA_EPON_TRX_ADJUST_TIME1, 0x0000fff6);
 	airoha_epon_write(xpon, AIROHA_EPON_TRX_ADJUST_TIME2, 0x00000006);
 	airoha_epon_write(xpon, AIROHA_EPON_TX_FETCH_CFG, 0x002a03e8);
-	xpon->epon.sync_time = AIROHA_EPON_SYNC_TIME_DEFAULT;
 
 	/* PHY readiness gates EPON MAC logic reset release. */
 	regmap_clear_bits(xpon->scu, AIROHA_SCU_SSR3,
@@ -501,9 +535,12 @@ static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
 	airoha_epon_write(xpon, AIROHA_EPON_INT_STATUS, U32_MAX);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_STATUS2, 0x1fff);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_STATUS3, U32_MAX);
+	spin_lock_irqsave(&xpon->epon.lock, flags);
+	xpon->epon.sync_time = AIROHA_EPON_SYNC_TIME_DEFAULT;
+	xpon->epon.discovery_seen = false;
+	spin_unlock_irqrestore(&xpon->epon.lock, flags);
 	atomic_set(&xpon->epon.pending_events, 0);
 	atomic_set(&xpon->epon.pending_error_events, 0);
-	xpon->epon.discovery_seen = false;
 
 	airoha_epon_update_bits(xpon, AIROHA_EPON_GLB_CFG,
 	                        AIROHA_EPON_GLB_DISCOVERY_BURST |
@@ -554,12 +591,12 @@ static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
 	ret = airoha_xpon_epon_arm_tx(xpon);
 	if (ret)
 		return ret;
-	xpon->tx_armed = true;
+	WRITE_ONCE(xpon->tx_armed, true);
 
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE2, 0x1fff);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE,
 	                  AIROHA_EPON_INT_LINE_MASK);
-	xpon->mac_initialized = true;
+	WRITE_ONCE(xpon->mac_initialized, true);
 
 	dev_info(xpon->dev,
 	         "%s MAC started; LLID0 is waiting for a Discovery Gate\n",
@@ -660,10 +697,17 @@ int airoha_xpon_epon_start_rx(struct airoha_xpon *xpon)
 void airoha_xpon_epon_stop_rx(struct airoha_xpon *xpon)
 {
 	airoha_pon_frontend_set_tx_enable(xpon->frontend, false);
-	xpon->tx_armed = false;
+	WRITE_ONCE(xpon->tx_armed, false);
+	WRITE_ONCE(xpon->mac_initialized, false);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE2, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE3, 0);
+	/*
+	 * Drain any in-flight hard IRQ before holding the MAC in SCU reset;
+	 * state_lock is held here so synchronize_irq() would deadlock with
+	 * the threaded handler.
+	 */
+	synchronize_hardirq(xpon->mac_irq);
 	if (airoha_xpon_epon_is_1g(xpon)) {
 		airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
 	} else {
@@ -677,7 +721,6 @@ void airoha_xpon_epon_stop_rx(struct airoha_xpon *xpon)
 	airoha_xpon_epon_reset_registration(xpon);
 	xpon->epon.pcs_synced = false;
 	xpon->epon.sync_loss_since = 0;
-	xpon->mac_initialized = false;
 	xpon->rx_active = false;
 }
 
@@ -704,10 +747,11 @@ bool airoha_xpon_epon_los(struct airoha_xpon *xpon)
 	          AIROHA_XEPON_PCS_SFP_RX_LOS);
 }
 
-static void airoha_xpon_epon_apply_sync_time(struct airoha_xpon *xpon)
+static void airoha_xpon_epon_apply_sync_time_locked(struct airoha_xpon *xpon)
 {
 	u16 observed, effective;
 
+	lockdep_assert_held(&xpon->epon.lock);
 	/*
 	 * A Discovery Gate updates the MAC sync_time. A zero OLT value keeps the
 	 * current epoch's value; a valid OLT value seeds later Gates.
@@ -727,10 +771,11 @@ static void airoha_xpon_epon_apply_sync_time(struct airoha_xpon *xpon)
 }
 
 static void
-airoha_xpon_epon_send_register_request_fast(struct airoha_xpon *xpon)
+airoha_xpon_epon_send_register_request_fast_locked(struct airoha_xpon *xpon)
 {
 	u32 command;
 
+	lockdep_assert_held(&xpon->epon.lock);
 	/* Three responses followed by one skipped Gate stagger upstream attempts. */
 	if (xpon->epon.discovery_retry) {
 		xpon->epon.discovery_retry--;
@@ -740,10 +785,10 @@ airoha_xpon_epon_send_register_request_fast(struct airoha_xpon *xpon)
 		xpon->epon.discovery_retry = AIROHA_EPON_DISCOVERY_RETRY_COUNT;
 	}
 
-	airoha_xpon_epon_apply_sync_time(xpon);
+	airoha_xpon_epon_apply_sync_time_locked(xpon);
 
-	airoha_xpon_epon_set_discovery_state(xpon,
-	                                     AIROHA_EPON_STATE_REGISTERING);
+	airoha_xpon_epon_set_discovery_state_locked(
+		xpon, AIROHA_EPON_STATE_REGISTERING);
 	command = FIELD_PREP(AIROHA_EPON_DISCOVERY_LLID, 0) |
 	          FIELD_PREP(AIROHA_EPON_DISCOVERY_COMMAND,
 	                     AIROHA_EPON_COMMAND_REGISTER_REQUEST);
@@ -754,15 +799,18 @@ airoha_xpon_epon_send_register_request_fast(struct airoha_xpon *xpon)
 	/* writel() orders timestamp and state updates before the MPCP command. */
 	airoha_epon_write(xpon, AIROHA_EPON_LLID_DISCOVERY_CTRL, command);
 	WRITE_ONCE(xpon->epon.requests_since_message,
-	           READ_ONCE(xpon->epon.requests_since_message) + 1);
+	           xpon->epon.requests_since_message + 1);
 	atomic_inc(&xpon->epon.register_request_count);
 }
 
 static void airoha_xpon_epon_handle_register(struct airoha_xpon *xpon)
 {
-	u32 status = airoha_epon_read(xpon, AIROHA_EPON_LLID0_DISCOVERY_STATUS);
-	u32 flag = FIELD_GET(AIROHA_EPON_REGISTER_FLAG, status);
-	u32 command;
+	unsigned long flags;
+	u32 status, flag, command;
+
+	spin_lock_irqsave(&xpon->epon.lock, flags);
+	status = airoha_epon_read(xpon, AIROHA_EPON_LLID0_DISCOVERY_STATUS);
+	flag = FIELD_GET(AIROHA_EPON_REGISTER_FLAG, status);
 
 	xpon->epon.last_register_status = status;
 	xpon->epon.register_message_count++;
@@ -770,6 +818,7 @@ static void airoha_xpon_epon_handle_register(struct airoha_xpon *xpon)
 	WRITE_ONCE(xpon->epon.requests_since_message, 0);
 	if (flag == AIROHA_EPON_REGISTER_DEREGISTER) {
 		xpon->epon.deregister_count++;
+		spin_unlock_irqrestore(&xpon->epon.lock, flags);
 		dev_info(xpon->dev, "EPON deregister received: status=0x%08x\n",
 		         status);
 		airoha_xpon_epon_reset_registration(xpon);
@@ -777,6 +826,7 @@ static void airoha_xpon_epon_handle_register(struct airoha_xpon *xpon)
 	}
 	if (flag == AIROHA_EPON_REGISTER_NACK) {
 		xpon->epon.nack_count++;
+		spin_unlock_irqrestore(&xpon->epon.lock, flags);
 		dev_warn_ratelimited(
 			xpon->dev,
 			"EPON registration denied: status=0x%08x, retry delayed %u ms\n",
@@ -784,27 +834,30 @@ static void airoha_xpon_epon_handle_register(struct airoha_xpon *xpon)
 		airoha_xpon_epon_enter_denied(xpon);
 		return;
 	}
-	if (flag != AIROHA_EPON_REGISTER_ACK &&
-	    flag != AIROHA_EPON_REGISTER_REREGISTER)
+	if ((flag != AIROHA_EPON_REGISTER_ACK &&
+	     flag != AIROHA_EPON_REGISTER_REREGISTER) ||
+	    !(status & AIROHA_EPON_LLID_VALID)) {
+		spin_unlock_irqrestore(&xpon->epon.lock, flags);
 		return;
-	if (!(status & AIROHA_EPON_LLID_VALID))
-		return;
+	}
 	if (flag == AIROHA_EPON_REGISTER_REREGISTER)
 		xpon->epon.reregister_count++;
 
 	xpon->epon.llid = FIELD_GET(AIROHA_EPON_LLID_VALUE, status);
 	xpon->epon.llid_valid = true;
-	xpon->epon.mpcp_state = AIROHA_EPON_MPCP_REGISTER_PENDING;
+	WRITE_ONCE(xpon->epon.mpcp_state, AIROHA_EPON_MPCP_REGISTER_PENDING);
 	command = FIELD_PREP(AIROHA_EPON_DISCOVERY_LLID, 0) |
 	          AIROHA_EPON_DISCOVERY_ACK_FLAG |
 	          AIROHA_EPON_DISCOVERY_CMD_DONE |
 	          FIELD_PREP(AIROHA_EPON_DISCOVERY_COMMAND,
 	                     AIROHA_EPON_COMMAND_REGISTER_ACK);
 	airoha_epon_write(xpon, AIROHA_EPON_LLID_DISCOVERY_CTRL, command);
+	spin_unlock_irqrestore(&xpon->epon.lock, flags);
 }
 
 static void airoha_xpon_epon_complete_registration(struct airoha_xpon *xpon)
 {
+	unsigned long flags;
 	int ret;
 
 	if (xpon->epon.mpcp_state != AIROHA_EPON_MPCP_REGISTER_PENDING ||
@@ -821,10 +874,12 @@ static void airoha_xpon_epon_complete_registration(struct airoha_xpon *xpon)
 		return;
 	}
 
-	xpon->epon.mpcp_state = AIROHA_EPON_MPCP_REGISTERED;
+	spin_lock_irqsave(&xpon->epon.lock, flags);
+	WRITE_ONCE(xpon->epon.mpcp_state, AIROHA_EPON_MPCP_REGISTERED);
 	xpon->epon.register_ack_count++;
-	xpon->epon.ever_registered = true;
-	xpon->epon.requests_since_message = 0;
+	WRITE_ONCE(xpon->epon.ever_registered, true);
+	WRITE_ONCE(xpon->epon.requests_since_message, 0);
+	spin_unlock_irqrestore(&xpon->epon.lock, flags);
 	xpon->epon.registered_since = jiffies;
 	xpon->data_path.configured = true;
 	xpon->lifecycle = AIROHA_XPON_OPERATIONAL;
@@ -838,20 +893,32 @@ static void airoha_xpon_epon_complete_registration(struct airoha_xpon *xpon)
 
 irqreturn_t airoha_xpon_epon_irq_fast(struct airoha_xpon *xpon)
 {
-	u32 enabled = airoha_epon_read(xpon, AIROHA_EPON_INT_ENABLE);
-	u32 events = airoha_epon_read(xpon, AIROHA_EPON_INT_STATUS) & enabled;
-	u32 error_enabled = airoha_epon_read(xpon, AIROHA_EPON_INT_ENABLE2);
-	u32 error_events = airoha_epon_read(xpon, AIROHA_EPON_INT_STATUS2) &
-	                   error_enabled;
+	u32 enabled, events, error_enabled, error_events;
 
-	if (!events && !error_events)
+	spin_lock(&xpon->epon.lock);
+	if (!READ_ONCE(xpon->mac_initialized)) {
+		spin_unlock(&xpon->epon.lock);
 		return IRQ_NONE;
+	}
+
+	enabled = airoha_epon_read(xpon, AIROHA_EPON_INT_ENABLE);
+	events = airoha_epon_read(xpon, AIROHA_EPON_INT_STATUS) & enabled;
+	error_enabled = airoha_epon_read(xpon, AIROHA_EPON_INT_ENABLE2);
+	error_events = airoha_epon_read(xpon, AIROHA_EPON_INT_STATUS2) &
+	               error_enabled;
+
+	if (!events && !error_events) {
+		spin_unlock(&xpon->epon.lock);
+		return IRQ_NONE;
+	}
 	if (events)
 		airoha_epon_write(xpon, AIROHA_EPON_INT_STATUS, events);
 	if (error_events)
 		airoha_epon_write(xpon, AIROHA_EPON_INT_STATUS2, error_events);
-	if (READ_ONCE(xpon->stopping))
+	if (READ_ONCE(xpon->stopping)) {
+		spin_unlock(&xpon->epon.lock);
 		return IRQ_HANDLED;
+	}
 
 	/*
 	 * The hard IRQ clears W1C status and publishes pending bits. Discovery
@@ -866,17 +933,15 @@ irqreturn_t airoha_xpon_epon_irq_fast(struct airoha_xpon *xpon)
 	if (events & AIROHA_EPON_INT_DISCOVERY_GATE) {
 		atomic_inc(&xpon->epon.discovery_gate_count);
 		/* The thread emits the first Gate while hard IRQ latency stays bounded. */
-		if (!READ_ONCE(xpon->epon.discovery_seen)) {
-			WRITE_ONCE(xpon->epon.discovery_seen, true);
+		if (!xpon->epon.discovery_seen) {
+			xpon->epon.discovery_seen = true;
 			atomic_or(AIROHA_EPON_INT_DISCOVERY_GATE,
 			          &xpon->epon.pending_events);
 		}
 		if (READ_ONCE(xpon->tx_armed) &&
 		    !(events & AIROHA_EPON_INT_REGISTER_REQ_DONE) &&
-		    READ_ONCE(xpon->epon.mpcp_state) !=
-		            AIROHA_EPON_MPCP_REGISTERED &&
-		    READ_ONCE(xpon->epon.mpcp_state) !=
-		            AIROHA_EPON_MPCP_DENIED) {
+		    xpon->epon.mpcp_state != AIROHA_EPON_MPCP_REGISTERED &&
+		    xpon->epon.mpcp_state != AIROHA_EPON_MPCP_DENIED) {
 			/*
 			 * Only a line that has already carried a Register Request to
 			 * the OLT may defer. The ready flag is latched by the first
@@ -885,24 +950,22 @@ irqreturn_t airoha_xpon_epon_irq_fast(struct airoha_xpon *xpon)
 			 * first Gate is answered immediately, exactly like the stock
 			 * firmware, and a dark burst is left to the re-arm ladder.
 			 */
-			if (READ_ONCE(xpon->epon.ever_registered) &&
+			if (xpon->epon.ever_registered &&
 			    !airoha_pon_frontend_tx_ready(xpon->frontend) &&
-			    READ_ONCE(xpon->epon.tx_deferrals) <
+			    xpon->epon.tx_deferrals <
 			            AIROHA_EPON_TX_DEFER_LIMIT) {
-				unsigned int deferrals =
-					READ_ONCE(xpon->epon.tx_deferrals) + 1;
-
-				WRITE_ONCE(xpon->epon.tx_deferrals, deferrals);
-				if (deferrals == 1)
-					dev_info(xpon->dev,
-					         "TX path not ready, deferring the Register Request to the next Discovery Gate (up to %u)\n",
-					         AIROHA_EPON_TX_DEFER_LIMIT);
+				xpon->epon.tx_deferrals++;
+				if (xpon->epon.tx_deferrals == 1)
+					atomic_or(AIROHA_EPON_EVENT_TX_DEFERRED,
+					          &xpon->epon.pending_events);
 			} else {
-				WRITE_ONCE(xpon->epon.tx_deferrals, 0);
-				airoha_xpon_epon_send_register_request_fast(xpon);
+				xpon->epon.tx_deferrals = 0;
+				airoha_xpon_epon_send_register_request_fast_locked(
+					xpon);
 			}
 		}
 	}
+	spin_unlock(&xpon->epon.lock);
 
 	if (atomic_read(&xpon->epon.pending_events) ||
 	    atomic_read(&xpon->epon.pending_error_events))
@@ -935,14 +998,24 @@ irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
 		dev_info(
 			xpon->dev,
 			"EPON first Discovery Gate received: sync_time=0x%04x, tx_armed=%u\n",
-			xpon->epon.sync_time, xpon->tx_armed);
+			READ_ONCE(xpon->epon.sync_time), READ_ONCE(xpon->tx_armed));
+	if (events & AIROHA_EPON_EVENT_TX_DEFERRED)
+		dev_info(
+			xpon->dev,
+			"TX path not ready, deferring the Register Request to the next Discovery Gate (up to %u)\n",
+			AIROHA_EPON_TX_DEFER_LIMIT);
 
 	/* Consume Register Request completion before a coalesced Discovery Gate. */
-	if (events & AIROHA_EPON_INT_REGISTER_REQ_DONE)
+	if (events & AIROHA_EPON_INT_REGISTER_REQ_DONE) {
+		unsigned long flags;
+
 		airoha_epon_update_bits(xpon, AIROHA_EPON_MPCP_TIMEOUT_INTERVAL,
 		                        AIROHA_EPON_DISCOVERY_SYNC_UPDATE, 0);
-	if (events & AIROHA_EPON_INT_REGISTER_REQ_DONE) {
-		xpon->epon.mpcp_state = AIROHA_EPON_MPCP_REGISTER_REQUEST;
+		spin_lock_irqsave(&xpon->epon.lock, flags);
+		if (xpon->epon.mpcp_state == AIROHA_EPON_MPCP_REGISTERING)
+			WRITE_ONCE(xpon->epon.mpcp_state,
+			           AIROHA_EPON_MPCP_REGISTER_REQUEST);
+		spin_unlock_irqrestore(&xpon->epon.lock, flags);
 		dev_info_ratelimited(
 			xpon->dev,
 			"EPON Register Request completed: requests=%d\n",
@@ -989,15 +1062,22 @@ irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
 			if (xpon->epon.mpcp_state != AIROHA_EPON_MPCP_DENIED &&
 			    READ_ONCE(xpon->epon.requests_since_message) >=
 			            AIROHA_EPON_DISCOVERY_SILENT_REQUESTS) {
-				unsigned int silent =
-					READ_ONCE(xpon->epon.requests_since_message);
+				unsigned long flags;
+				unsigned int silent;
 
+				spin_lock_irqsave(&xpon->epon.lock, flags);
+				silent = xpon->epon.requests_since_message;
 				WRITE_ONCE(xpon->epon.requests_since_message, 0);
-				dev_warn(xpon->dev,
-				         "EPON discovery wedged: %u unanswered Register Requests, no MPCP message from the OLT; re-arming the burst path\n",
-				         silent);
-				xpon->epon.frontend_reset_pending = true;
-				mod_delayed_work(system_wq, &xpon->link_work, 0);
+				spin_unlock_irqrestore(&xpon->epon.lock, flags);
+				if (silent >=
+				    AIROHA_EPON_DISCOVERY_SILENT_REQUESTS) {
+					dev_warn(xpon->dev,
+					         "EPON discovery wedged: %u unanswered Register Requests, no MPCP message from the OLT; re-arming the burst path\n",
+					         silent);
+					xpon->epon.frontend_reset_pending = true;
+					mod_delayed_work(system_wq,
+					                 &xpon->link_work, 0);
+				}
 			}
 		}
 		dev_warn_ratelimited(
@@ -1153,7 +1233,7 @@ int airoha_xpon_epon_recover_tx(struct airoha_xpon *xpon)
 		}
 
 		xpon->epon.registered_timeout_streak = 0;
-		xpon->epon.requests_since_message = 0;
+		WRITE_ONCE(xpon->epon.requests_since_message, 0);
 		xpon->epon.frontend_reset_after =
 			jiffies + msecs_to_jiffies(AIROHA_EPON_TX_REARM_RETRY_MS);
 
@@ -1192,7 +1272,7 @@ int airoha_xpon_epon_recover_tx(struct airoha_xpon *xpon)
 	}
 
 	xpon->epon.registered_timeout_streak = 0;
-	xpon->epon.requests_since_message = 0;
+	WRITE_ONCE(xpon->epon.requests_since_message, 0);
 	xpon->epon.tx_rearm_count = 0;
 	xpon->epon.frontend_reload_forced = false;
 	xpon->epon.frontend_reset_after =

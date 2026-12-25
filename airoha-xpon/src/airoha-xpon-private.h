@@ -10,6 +10,7 @@
 #include <linux/mutex.h>
 #include <linux/pcs/pcs-airoha.h>
 #include <linux/ratelimit.h>
+#include <linux/spinlock.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
@@ -59,6 +60,11 @@ enum airoha_epon_mpcp_state {
 
 /* The single LLID uses channel 0, mapped to GDM2/QDMA channel 0. */
 struct airoha_xpon_epon {
+	/*
+	 * Protects Discovery Gate fast-path state and registers shared between
+	 * the EPON hard IRQ and sleepable state-machine/recovery paths.
+	 */
+	spinlock_t lock;
 	enum airoha_epon_mpcp_state mpcp_state;
 	/*
 	 * The MAC hard IRQ submits Register Request within the Discovery grant.
