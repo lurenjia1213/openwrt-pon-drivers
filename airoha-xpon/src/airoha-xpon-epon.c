@@ -708,6 +708,8 @@ void airoha_xpon_epon_stop_rx(struct airoha_xpon *xpon)
 	 * the threaded handler.
 	 */
 	synchronize_hardirq(xpon->mac_irq);
+	atomic_set(&xpon->epon.pending_events, 0);
+	atomic_set(&xpon->epon.pending_error_events, 0);
 	if (airoha_xpon_epon_is_1g(xpon)) {
 		airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
 	} else {
@@ -974,19 +976,21 @@ irqreturn_t airoha_xpon_epon_irq_fast(struct airoha_xpon *xpon)
 	return IRQ_HANDLED;
 }
 
-irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
+void airoha_xpon_epon_drain_events_locked(struct airoha_xpon *xpon)
 {
-	u32 events = atomic_xchg(&xpon->epon.pending_events, 0);
-	u32 error_events = atomic_xchg(&xpon->epon.pending_error_events, 0);
+	u32 events, error_events;
 
-	if (!events && !error_events)
-		return IRQ_NONE;
-	if (READ_ONCE(xpon->stopping))
-		return IRQ_HANDLED;
-	mutex_lock(&xpon->state_lock);
+	lockdep_assert_held(&xpon->state_lock);
 	if (xpon->stopping || !xpon->active_mode_valid ||
+	    !xpon->mac_initialized ||
 	    !airoha_xpon_mode_is_epon(xpon->active_mode))
-		goto out_unlock;
+		return;
+
+	events = atomic_xchg(&xpon->epon.pending_events, 0);
+	error_events = atomic_xchg(&xpon->epon.pending_error_events, 0);
+	if (!events && !error_events)
+		return;
+
 	if (error_events) {
 		xpon->epon.last_mac_error = error_events;
 		xpon->epon.mac_error_count += hweight32(error_events);
@@ -1087,8 +1091,29 @@ irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
 		airoha_xpon_epon_send_deregister(xpon);
 		airoha_xpon_epon_reset_registration(xpon);
 	}
-out_unlock:
-	mutex_unlock(&xpon->state_lock);
+}
+
+irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
+{
+	if (!atomic_read(&xpon->epon.pending_events) &&
+	    !atomic_read(&xpon->epon.pending_error_events))
+		return IRQ_NONE;
+	if (READ_ONCE(xpon->stopping))
+		return IRQ_HANDLED;
+
+	/*
+	 * Never block on state_lock in the IRQF_ONESHOT thread: long PMA or
+	 * frontend operations in link_work would mask the MAC IRQ line and
+	 * starve Discovery Gate replies, and consuming pending_events before
+	 * acquiring state_lock could apply stale events after a MAC reset.
+	 */
+	if (mutex_trylock(&xpon->state_lock)) {
+		airoha_xpon_epon_drain_events_locked(xpon);
+		mutex_unlock(&xpon->state_lock);
+	} else {
+		mod_delayed_work(system_wq, &xpon->link_work, 0);
+	}
+
 	return IRQ_HANDLED;
 }
 
