@@ -412,10 +412,10 @@ static void airoha_xpon_epon_reset_registration(struct airoha_xpon *xpon)
 {
 	unsigned long flags;
 
-	if (xpon->epon.registered_since) {
-		xpon->epon.last_registration_lifetime =
-			jiffies - xpon->epon.registered_since;
-		xpon->epon.registered_since = 0;
+	if (xpon->epon.registered_since_valid) {
+		xpon->epon.last_registration_lifetime_jiffies =
+			get_jiffies_64() - xpon->epon.registered_since_jiffies;
+		xpon->epon.registered_since_valid = false;
 	}
 	airoha_xpon_oam_set_link(xpon->oam, false, 0, 0);
 	airoha_xpon_set_data_path_link(xpon, false);
@@ -639,7 +639,7 @@ static int airoha_xpon_epon_start_1g_rx(struct airoha_xpon *xpon, bool retrain)
 	                     AIROHA_GEPON_INT_RX_MASK);
 
 	xpon->epon.pcs_synced = false;
-	xpon->epon.sync_loss_since = 0;
+	xpon->epon.sync_loss_active = false;
 	xpon->rx_active = true;
 	xpon->stats.rx_start_count++;
 	xpon->lifecycle = AIROHA_XPON_WAIT_LINE_SYNC;
@@ -692,7 +692,7 @@ int airoha_xpon_epon_start_rx(struct airoha_xpon *xpon)
 	                     AIROHA_XEPON_PCS_RX_ENABLE);
 
 	xpon->epon.pcs_synced = false;
-	xpon->epon.sync_loss_since = 0;
+	xpon->epon.sync_loss_active = false;
 	xpon->rx_active = true;
 	xpon->stats.rx_start_count++;
 	xpon->lifecycle = AIROHA_XPON_WAIT_LINE_SYNC;
@@ -727,7 +727,7 @@ void airoha_xpon_epon_stop_rx(struct airoha_xpon *xpon)
 	airoha_pcs_pon_stop_rx(xpon->pcs);
 	airoha_xpon_epon_reset_registration(xpon);
 	xpon->epon.pcs_synced = false;
-	xpon->epon.sync_loss_since = 0;
+	xpon->epon.sync_loss_active = false;
 	xpon->rx_active = false;
 }
 
@@ -887,7 +887,8 @@ static void airoha_xpon_epon_complete_registration(struct airoha_xpon *xpon)
 	WRITE_ONCE(xpon->epon.ever_registered, true);
 	WRITE_ONCE(xpon->epon.requests_since_message, 0);
 	spin_unlock_irqrestore(&xpon->epon.lock, flags);
-	xpon->epon.registered_since = jiffies;
+	xpon->epon.registered_since_jiffies = get_jiffies_64();
+	xpon->epon.registered_since_valid = true;
 	xpon->data_path.configured = true;
 	xpon->lifecycle = AIROHA_XPON_OPERATIONAL;
 	airoha_xpon_oam_set_link(xpon->oam, true, xpon->epon.llid,
@@ -1045,9 +1046,10 @@ void airoha_xpon_epon_drain_events_locked(struct airoha_xpon *xpon)
 			 * Only a tight re-registration loop escalates: a registration
 			 * that survives for a while proves the burst path works.
 			 */
-			if (jiffies_to_msecs(jiffies -
-			                     xpon->epon.registered_since) >
-			    AIROHA_EPON_TX_WEDGE_EPOCH_MS) {
+			if (xpon->epon.registered_since_valid &&
+			    get_jiffies_64() -
+			            xpon->epon.registered_since_jiffies >
+			    msecs_to_jiffies(AIROHA_EPON_TX_WEDGE_EPOCH_MS)) {
 				xpon->epon.registered_timeout_streak = 0;
 				xpon->epon.tx_rearm_count = 0;
 			}
@@ -1336,7 +1338,7 @@ int airoha_xpon_epon_advance(struct airoha_xpon *xpon, u32 phy_events,
 	}
 
 	if (synced) {
-		xpon->epon.sync_loss_since = 0;
+		xpon->epon.sync_loss_active = false;
 		if (xpon->epon.pcs_synced)
 			return 0;
 		xpon->epon.pcs_synced = true;
@@ -1358,8 +1360,10 @@ int airoha_xpon_epon_advance(struct airoha_xpon *xpon, u32 phy_events,
 			phy_events);
 	}
 	xpon->lifecycle = AIROHA_XPON_WAIT_LINE_SYNC;
-	if (!xpon->epon.sync_loss_since)
+	if (!xpon->epon.sync_loss_active) {
 		xpon->epon.sync_loss_since = jiffies;
+		xpon->epon.sync_loss_active = true;
+	}
 	deadline = xpon->epon.sync_loss_since +
 	           msecs_to_jiffies(AIROHA_XPON_NO_SYNC_RECOVERY_MS);
 	if (time_before(jiffies, deadline)) {

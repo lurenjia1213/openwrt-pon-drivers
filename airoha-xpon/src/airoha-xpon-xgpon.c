@@ -4,6 +4,7 @@
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/iopoll.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/workqueue.h>
 
@@ -258,7 +259,7 @@ static void airoha_xpon_count_mbi_overrun(struct airoha_xpon *xpon)
 
 	/* The first overrun starts a ten-second window shared by both FIFO flags. */
 	if (!xpon->mbi_overrun_in_window ||
-	    now - xpon->mbi_overrun_window >= 10 * HZ) {
+	    time_after_eq(now, xpon->mbi_overrun_window + 10 * HZ)) {
 		xpon->mbi_overrun_window = now;
 		xpon->mbi_overrun_in_window = 0;
 	}
@@ -607,6 +608,7 @@ int airoha_xpon_xgpon_start_rx(struct airoha_xpon *xpon)
 	xpon->rx_active = true;
 	xpon->stats.rx_start_count++;
 	xpon->no_sync_since = jiffies;
+	xpon->no_sync_active = true;
 
 	onu_id = airoha_xgpon_read(xpon, AIROHA_XGPON_ONU_ID);
 	dev_info(
@@ -724,8 +726,10 @@ static void airoha_xpon_xgpon_recover_no_sync(struct airoha_xpon *xpon,
 	bool full_reinit;
 	int ret;
 
-	if (!xpon->no_sync_since)
+	if (!xpon->no_sync_active) {
 		xpon->no_sync_since = jiffies;
+		xpon->no_sync_active = true;
+	}
 	deadline = xpon->no_sync_since +
 	           msecs_to_jiffies(AIROHA_XPON_NO_SYNC_RECOVERY_MS);
 	if (time_before(jiffies, deadline)) {
@@ -772,7 +776,7 @@ static void airoha_xpon_xgpon_advance_xgtc(struct airoha_xpon *xpon,
 	int ret;
 
 	if (sync_state == AIROHA_XGPON_PHY_RX_SYNC_IN) {
-		xpon->no_sync_since = 0;
+		xpon->no_sync_active = false;
 		xpon->stats.no_ready_recovery_count = 0;
 		if (!xpon->mac_initialized) {
 			ret = airoha_xpon_xgpon_start_control(xpon);
@@ -798,8 +802,10 @@ static void airoha_xpon_xgpon_advance_xgtc(struct airoha_xpon *xpon,
 	if (xpon->mac_initialized) {
 		unsigned long deadline;
 
-		if (!xpon->no_sync_since)
+		if (!xpon->no_sync_active) {
 			xpon->no_sync_since = jiffies;
+			xpon->no_sync_active = true;
+		}
 		deadline = xpon->no_sync_since +
 		           msecs_to_jiffies(AIROHA_XPON_SYNC_LOSS_CONFIRM_MS);
 		if (time_before(jiffies, deadline)) {

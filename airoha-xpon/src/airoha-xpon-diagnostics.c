@@ -612,8 +612,8 @@ static int pon_registration_debug_show(struct seq_file *m, void *unused)
 			"recoveries: %u\n"
 			"full_reinitializations: %u\n"
 			"frontend_reloads: %u\n"
-			"registered_lifetime_ms: %u\n"
-			"last_registration_lifetime_ms: %u\n"
+			"registered_lifetime_ms: %llu\n"
+			"last_registration_lifetime_ms: %llu\n"
 			"last_register_status: 0x%08x\n",
 			xpon->epon.mpcp_state, xpon->epon.llid_valid,
 			xpon->epon.llid,
@@ -626,11 +626,13 @@ static int pon_registration_debug_show(struct seq_file *m, void *unused)
 			xpon->epon.sync_loss_count, xpon->epon.recovery_count,
 			xpon->epon.full_reinit_count,
 			xpon->epon.frontend_reset_count,
-			xpon->epon.registered_since ?
-				jiffies_to_msecs(jiffies -
-		                                 xpon->epon.registered_since) :
-				0,
-			jiffies_to_msecs(xpon->epon.last_registration_lifetime),
+			xpon->epon.registered_since_valid ?
+				(unsigned long long)jiffies64_to_msecs(
+					get_jiffies_64() -
+					xpon->epon.registered_since_jiffies) :
+				0ULL,
+			(unsigned long long)jiffies64_to_msecs(
+				xpon->epon.last_registration_lifetime_jiffies),
 			xpon->epon.last_register_status);
 	} else {
 		seq_printf(m,

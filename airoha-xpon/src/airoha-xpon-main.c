@@ -369,7 +369,7 @@ static bool airoha_xpon_handle_optical_loss_locked(struct airoha_xpon *xpon,
 		}
 		xpon->identity.active_identity =
 			xpon->identity.pending_identity;
-		xpon->no_sync_since = 0;
+		xpon->no_sync_active = false;
 		*delay = msecs_to_jiffies(AIROHA_XPON_LINK_POLL_MS);
 		return true;
 	}
@@ -392,7 +392,7 @@ static bool airoha_xpon_handle_optical_loss_locked(struct airoha_xpon *xpon,
 	xpon->identity.active_identity = xpon->identity.pending_identity;
 	if (xpon->lifecycle != AIROHA_XPON_ERROR)
 		xpon->lifecycle = AIROHA_XPON_WAIT_OPTICAL_SIGNAL;
-	xpon->no_sync_since = 0;
+	xpon->no_sync_active = false;
 	xpon->stats.no_ready_recovery_count = 0;
 	return true;
 }

@@ -105,7 +105,7 @@ struct airoha_xpon {
     struct {
         spinlock_t lock;
         bool frontend_reset_pending, frontend_reset_forced, frontend_reload_forced;
-        bool pcs_synced, discovery_seen;
+        bool pcs_synced, discovery_seen, sync_loss_active;
         unsigned int tx_rearm_count, frontend_reset_count, registered_timeout_streak;
         unsigned int requests_since_message, sync_time, channel, recovery_count, full_reinit_count;
         unsigned int sync_loss_count;

@@ -107,6 +107,7 @@ struct airoha_xpon_epon {
 	unsigned int deregister_count;
 	unsigned int mpcp_timeout_count;
 	unsigned long sync_loss_since;
+	bool sync_loss_active;
 	unsigned int sync_loss_count;
 	unsigned int recovery_count;
 	unsigned int full_reinit_count;
@@ -126,8 +127,9 @@ struct airoha_xpon_epon {
 	unsigned int tx_rearm_count;
 	unsigned int frontend_reset_count;
 	unsigned long frontend_reset_after;
-	unsigned long registered_since;
-	unsigned long last_registration_lifetime;
+	u64 registered_since_jiffies;
+	u64 last_registration_lifetime_jiffies;
+	bool registered_since_valid;
 	unsigned int mac_error_count;
 	u32 last_mac_error;
 	u32 last_register_status;
@@ -296,6 +298,7 @@ struct airoha_xpon {
 	enum airoha_xpon_lifecycle lifecycle;
 	int last_start_error;
 	unsigned long no_sync_since;
+	bool no_sync_active;
 	unsigned long mbi_overrun_window;
 	unsigned int mbi_overrun_in_window;
 	int mac_irq;
