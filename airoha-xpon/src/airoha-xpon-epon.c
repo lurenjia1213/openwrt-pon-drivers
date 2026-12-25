@@ -735,8 +735,11 @@ void airoha_xpon_epon_mask_irqs(struct airoha_xpon *xpon)
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE2, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE3, 0);
-	airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
-	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
+	/* The inactive PHY register bank may not be bus-accessible on AN7581. */
+	if (airoha_xpon_epon_is_1g(xpon))
+		airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
+	else
+		airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
 	atomic_set(&xpon->epon.pending_events, 0);
 	atomic_set(&xpon->epon.pending_error_events, 0);
 }
