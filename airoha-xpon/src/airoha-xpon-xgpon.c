@@ -480,6 +480,7 @@ static int airoha_xpon_xgpon_start_control(struct airoha_xpon *xpon)
 	airoha_xpon_xgpon_counters_start(xpon);
 	airoha_xpon_xgpon_release_mac_interfaces(xpon);
 	airoha_xgpon_write(xpon, AIROHA_XGPON_US_PROF_VLD, 0);
+	xpon->staged_profile_valid = 0;
 	if (xgpon_stock_bwmap && xpon->active_mode == AIROHA_XPON_MODE_XGPON)
 		airoha_xgpon_write(xpon, AIROHA_XGPON_DBG_BWM_CHK_CTRL,
 		                   AIROHA_XGPON_BWM_CHK_CTRL_STOCK);
@@ -690,6 +691,7 @@ void airoha_xpon_xgpon_stop_rx(struct airoha_xpon *xpon)
 	xpon->crypto.default_ploam_ik_programmed = false;
 	xpon->crypto.activation_keys_programmed = false;
 	xpon->crypto.o4_key_switch_observed = false;
+	xpon->staged_profile_valid = 0;
 	WRITE_ONCE(xpon->burst_profile_programmed, false);
 	xpon->rx_active = false;
 	WRITE_ONCE(xpon->lifecycle, AIROHA_XPON_WAIT_OPTICAL_SIGNAL);
@@ -713,6 +715,7 @@ void airoha_xpon_xgpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
 	xpon->crypto.default_ploam_ik_programmed = false;
 	xpon->crypto.activation_keys_programmed = false;
 	xpon->crypto.o4_key_switch_observed = false;
+	xpon->staged_profile_valid = 0;
 	WRITE_ONCE(xpon->burst_profile_programmed, false);
 	WRITE_ONCE(xpon->lifecycle, AIROHA_XPON_WAIT_LINE_SYNC);
 
@@ -846,7 +849,11 @@ void airoha_xpon_xgpon_advance(struct airoha_xpon *xpon, u32 phy_events,
 	}
 
 	if ((phy_events & AIROHA_XGPON_PHY_INT_RX_RDY) && xpon->rx_active &&
-	    !xpon->mac_initialized)
+	    !xpon->mac_initialized &&
+	    FIELD_GET(AIROHA_XGPON_PHY_RX_SYNC_MASK,
+	              airoha_pon_phy_read(xpon,
+	                                  AIROHA_XGPON_PHY_DBG_RX_SYNC_ST)) !=
+	            AIROHA_XGPON_PHY_RX_SYNC_IN)
 		airoha_xpon_xgpon_stop_rx(xpon);
 
 	if (!xpon->rx_active) {

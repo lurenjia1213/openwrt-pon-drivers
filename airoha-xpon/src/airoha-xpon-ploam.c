@@ -82,6 +82,11 @@ int airoha_xpon_try_arm_upstream(struct airoha_xpon *xpon)
 		return 0;
 	}
 	WRITE_ONCE(xpon->tx_armed, true);
+	if (xpon->staged_profile_valid) {
+		airoha_xpon_clear_mac_errors(xpon, true);
+		airoha_xgpon_write(xpon, AIROHA_XGPON_US_PROF_VLD,
+		                   xpon->staged_profile_valid);
+	}
 	airoha_xpon_update_omci_link(xpon);
 	dev_info(
 		xpon->dev,
@@ -553,8 +558,19 @@ static int airoha_xpon_program_profile(struct airoha_xpon *xpon,
 
 	length = preamble_len * repeat + delimiter_len;
 
-	/* SN grants can arrive during profile setup; publish profile valid last. */
-	valid_reg = airoha_xgpon_read(xpon, AIROHA_XGPON_US_PROF_VLD);
+	/* SN grants can arrive during profile setup; invalidate slot first and publish valid last. */
+	valid_reg = xpon->staged_profile_valid;
+	if ((valid_reg & (AIROHA_XGPON_PROFILE_VALID(index) |
+	                  AIROHA_XGPON_PROFILE_VERSION_MASK(index))) ==
+	            (AIROHA_XGPON_PROFILE_VALID(index) |
+	             ((u32)version << (index * 8 + 4))) &&
+	    READ_ONCE(xpon->tx_armed) &&
+	    (airoha_xgpon_read(xpon, AIROHA_XGPON_US_PROF_VLD) &
+	     AIROHA_XGPON_PROFILE_VALID(index)))
+		return 0;
+
+	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_US_PROF_VLD,
+	                         AIROHA_XGPON_PROFILE_VALID(index), 0);
 	valid_reg &= ~AIROHA_XGPON_PROFILE_VERSION_MASK(index);
 	valid_reg |= AIROHA_XGPON_PROFILE_VALID(index) |
 	             (u32)version << (index * 8 + 4);
@@ -611,13 +627,13 @@ static int airoha_xpon_program_profile(struct airoha_xpon *xpon,
 			return ret;
 	}
 
+	xpon->staged_profile_valid = valid_reg;
 	WRITE_ONCE(xpon->burst_profile_programmed, true);
 
 	/* Profile validity follows integrity keys, TX sync, and BEN preparation. */
-	ret = airoha_xpon_try_arm_upstream(xpon);
-	if (ret || !READ_ONCE(xpon->tx_armed)) {
-		WRITE_ONCE(xpon->burst_profile_programmed, false);
-		return ret ?: -EAGAIN;
+	if (!READ_ONCE(xpon->tx_armed)) {
+		ret = airoha_xpon_try_arm_upstream(xpon);
+		return ret ?: (READ_ONCE(xpon->tx_armed) ? 0 : -EAGAIN);
 	}
 
 	/* Clear stale W1C errors before publishing profile validity. */

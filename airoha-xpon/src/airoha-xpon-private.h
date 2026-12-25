@@ -317,6 +317,7 @@ struct airoha_xpon {
 	enum airoha_xgpon_onu_state onu_state;
 	u16 onu_id;
 	u32 eqd; /* Cached hardware register value, including mode scaling. */
+	u32 staged_profile_valid;
 	bool optical_signal;
 	bool frontend_prepared;
 	bool frontend_fatal_error;
