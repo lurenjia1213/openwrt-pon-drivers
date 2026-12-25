@@ -888,6 +888,12 @@ static void airoha_xpon_epon_complete_registration(struct airoha_xpon *xpon)
 	WRITE_ONCE(xpon->epon.ever_registered, true);
 	WRITE_ONCE(xpon->epon.requests_since_message, 0);
 	spin_unlock_irqrestore(&xpon->epon.lock, flags);
+	if (xpon->epon.registered_since_valid &&
+	    get_jiffies_64() - xpon->epon.registered_since_jiffies >
+	            msecs_to_jiffies(AIROHA_EPON_TX_WEDGE_EPOCH_MS)) {
+		xpon->epon.registered_timeout_streak = 0;
+		xpon->epon.tx_rearm_count = 0;
+	}
 	xpon->epon.registered_since_jiffies = get_jiffies_64();
 	xpon->epon.registered_since_valid = true;
 	xpon->data_path.configured = true;
@@ -1039,8 +1045,17 @@ void airoha_xpon_epon_drain_events_locked(struct airoha_xpon *xpon)
 	if (events & AIROHA_EPON_INT_MPCP_TIMEOUT) {
 		xpon->epon.mpcp_timeout_count++;
 		/*
+		 * MPCP_TIMEOUT fires periodically even while silent in DENIED;
+		 * preserve the 60 s NACK backoff until link_work expires it.
+		 */
+		if (xpon->epon.mpcp_state == AIROHA_EPON_MPCP_DENIED)
+			return;
+
+		/*
 		 * Timeouts outside the registered state belong to normal discovery
-		 * and must not escalate; a registered MAC has a grant every period.
+		 * unless a previously registered line went dark and cannot even
+		 * re-register, so retain registered_timeout_streak across
+		 * discovery timeouts until a registration survives a full epoch.
 		 */
 		if (xpon->epon.mpcp_state == AIROHA_EPON_MPCP_REGISTERED) {
 			/*
@@ -1062,7 +1077,6 @@ void airoha_xpon_epon_drain_events_locked(struct airoha_xpon *xpon)
 				mod_delayed_work(system_wq, &xpon->link_work, 0);
 			}
 		} else {
-			xpon->epon.registered_timeout_streak = 0;
 			/*
 			 * Still in discovery. A cold module can emit nothing on the
 			 * first grants, and the MAC then latches its discovery state
@@ -1072,9 +1086,8 @@ void airoha_xpon_epon_drain_events_locked(struct airoha_xpon *xpon)
 			 * ladder a registered wedge uses. Before this, only a line that
 			 * had already registered could ever recover.
 			 */
-			if (xpon->epon.mpcp_state != AIROHA_EPON_MPCP_DENIED &&
-			    READ_ONCE(xpon->epon.requests_since_message) >=
-			            AIROHA_EPON_DISCOVERY_SILENT_REQUESTS) {
+			if (READ_ONCE(xpon->epon.requests_since_message) >=
+			    AIROHA_EPON_DISCOVERY_SILENT_REQUESTS) {
 				unsigned long flags;
 				unsigned int silent;
 
