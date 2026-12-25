@@ -226,11 +226,22 @@ out_unlock:
 static void airoha_xpon_controller_stop(void *priv)
 {
 	struct airoha_xpon *xpon = priv;
-	bool epon = READ_ONCE(xpon->active_mode_valid) &&
-	            airoha_xpon_mode_is_epon(READ_ONCE(xpon->active_mode));
+	bool epon;
 
+	mutex_lock(&xpon->state_lock);
+	if (!xpon->active_mode_valid && xpon->lifecycle == AIROHA_XPON_STOPPED) {
+		WRITE_ONCE(xpon->stopping, true);
+		mutex_unlock(&xpon->state_lock);
+		cancel_work_sync(&xpon->start_work);
+		cancel_delayed_work_sync(&xpon->link_work);
+		return;
+	}
+	epon = xpon->active_mode_valid &&
+	       airoha_xpon_mode_is_epon(xpon->active_mode);
 	/* The stopping gate closes asynchronous entry and upstream bursts. */
 	WRITE_ONCE(xpon->stopping, true);
+	mutex_unlock(&xpon->state_lock);
+
 	atomic_set(&xpon->mac_restart_pending, 0);
 	atomic_set(&xpon->tx_resync_pending, 0);
 	atomic_set(&xpon->data_path_retry_pending, 0);
@@ -264,6 +275,10 @@ static void airoha_xpon_controller_stop(void *priv)
 	synchronize_irq(xpon->phy_irq);
 
 	mutex_lock(&xpon->state_lock);
+	if (!xpon->active_mode_valid && xpon->lifecycle == AIROHA_XPON_STOPPED) {
+		mutex_unlock(&xpon->state_lock);
+		return;
+	}
 	if (!epon)
 		airoha_xpon_disarm_upstream(xpon, "netdev-stop-final");
 	if (xpon->rx_active)
@@ -275,11 +290,11 @@ static void airoha_xpon_controller_stop(void *priv)
 		dev_warn_ratelimited(
 			xpon->dev,
 			"failed to unprepare optical frontend; physical TX gate remains disabled\n");
-	xpon->optical_signal = false;
+	WRITE_ONCE(xpon->optical_signal, false);
 	xpon->rx_active = false;
-	xpon->service_ready = false;
-	xpon->lifecycle = AIROHA_XPON_STOPPED;
-	xpon->active_mode_valid = false;
+	WRITE_ONCE(xpon->service_ready, false);
+	WRITE_ONCE(xpon->lifecycle, AIROHA_XPON_STOPPED);
+	WRITE_ONCE(xpon->active_mode_valid, false);
 	airoha_xpon_leds_update(xpon);
 	mutex_unlock(&xpon->state_lock);
 }
