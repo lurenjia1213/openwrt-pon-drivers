@@ -96,15 +96,34 @@ int airoha_xpon_try_arm_upstream(struct airoha_xpon *xpon)
 	return 0;
 }
 
+static int airoha_xpon_set_gem(struct airoha_xpon *xpon, u16 gem_id, bool valid,
+                               bool unicast, bool us_encrypt);
+
 void airoha_xpon_clear_assignment(struct airoha_xpon *xpon)
 {
-	/* Withdraw OMCI, burst gate, data path, and ONU-ID in that order. */
+	unsigned int i;
+
+	/* Withdraw OMCI, burst gate, data path, GEM table, and ONU-ID in order. */
 	airoha_xpon_omci_set_link(xpon->omci, false, AIROHA_XGPON_BROADCAST_ID,
 	                          0);
 	airoha_xpon_disarm_upstream(xpon, "clear-assignment");
 	if (xpon->pon_netdev) {
 		airoha_xpon_set_data_path_link(xpon, false);
 		airoha_eth_pon_configure(xpon->pon_netdev, 0, 0, false);
+	}
+
+	if (xpon->mac_initialized &&
+	    (airoha_xgpon_read(xpon, AIROHA_XGPON_SW_RST) &
+	     AIROHA_XGPON_MAC_RESET_RELEASED)) {
+		mutex_lock(&xpon->ploam_lock);
+		for (i = 0; i < xpon->data_path.count; i++)
+			airoha_xpon_set_gem(
+				xpon, xpon->data_path.entries[i].gem_id, false,
+				!xpon->data_path.entries[i].multicast, false);
+		if (xpon->onu_id != AIROHA_XGPON_BROADCAST_ID)
+			airoha_xpon_set_gem(xpon, xpon->onu_id, false, true,
+			                    false);
+		mutex_unlock(&xpon->ploam_lock);
 	}
 
 	airoha_xgpon_update_bits(
@@ -292,17 +311,18 @@ static int airoha_xpon_set_gem(struct airoha_xpon *xpon, u16 gem_id, bool valid,
 	                                AIROHA_XGPON_GEM_CMD_DONE);
 }
 
-static bool
-airoha_xpon_data_path_has_gem(const struct airoha_xpon_data_path_entry *entries,
-                              unsigned int count, u16 gem_id)
+static const struct airoha_xpon_data_path_entry *
+airoha_xpon_data_path_find_gem(
+	const struct airoha_xpon_data_path_entry *entries, unsigned int count,
+	u16 gem_id)
 {
 	unsigned int i;
 
 	for (i = 0; i < count; i++)
 		if (entries[i].gem_id == gem_id)
-			return true;
+			return &entries[i];
 
-	return false;
+	return NULL;
 }
 
 static int airoha_xpon_apply_data_paths_locked(
@@ -312,6 +332,7 @@ static int airoha_xpon_apply_data_paths_locked(
 	struct airoha_xpon_data_path_entry *next = xpon->data_path.staging;
 	struct airoha_pon_flow_config *flows;
 	unsigned int flow_count = 0;
+	unsigned int programmed = 0;
 	unsigned int i, j;
 	int ret = 0;
 
@@ -365,7 +386,8 @@ static int airoha_xpon_apply_data_paths_locked(
 		                          !next[i].multicast,
 		                          next[i].us_encrypt);
 		if (ret)
-			goto out_ploam;
+			goto err_rollback;
+		programmed = i + 1;
 		if (next[i].multicast)
 			continue;
 		flows[flow_count].tcont = next[i].tcont;
@@ -377,7 +399,7 @@ static int airoha_xpon_apply_data_paths_locked(
 
 	ret = airoha_eth_pon_replace_flows(xpon->pon_netdev, flows, flow_count);
 	if (ret)
-		goto out_ploam;
+		goto err_rollback;
 
 	/*
 	 * QDMA flow replacement publishes the new path atomically. Release the old
@@ -387,7 +409,7 @@ static int airoha_xpon_apply_data_paths_locked(
 		const struct airoha_xpon_data_path_entry *old =
 			&xpon->data_path.entries[i];
 
-		if (!airoha_xpon_data_path_has_gem(next, count, old->gem_id))
+		if (!airoha_xpon_data_path_find_gem(next, count, old->gem_id))
 			airoha_xpon_set_gem(xpon, old->gem_id, false,
 			                    !old->multicast, false);
 	}
@@ -407,6 +429,24 @@ static int airoha_xpon_apply_data_paths_locked(
 	xpon->data_path.configured = true;
 	airoha_xpon_set_data_path_link(xpon, true);
 	dev_info(xpon->dev, "data paths mapped: count=%u\n", count);
+	goto out_ploam;
+
+err_rollback:
+	for (i = 0; i < programmed; i++) {
+		const struct airoha_xpon_data_path_entry *old =
+			airoha_xpon_data_path_find_gem(
+				xpon->data_path.entries, xpon->data_path.count,
+				next[i].gem_id);
+
+		if (old)
+			airoha_xpon_set_gem(xpon, old->gem_id, true,
+			                    !old->multicast, old->us_encrypt);
+		else if (next[i].gem_id != xpon->onu_id)
+			airoha_xpon_set_gem(xpon, next[i].gem_id, false,
+			                    !next[i].multicast, false);
+	}
+	if (xpon->data_path.configured)
+		airoha_xpon_set_data_path_link(xpon, true);
 
 out_ploam:
 	mutex_unlock(&xpon->ploam_lock);

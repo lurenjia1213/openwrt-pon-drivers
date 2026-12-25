@@ -117,6 +117,8 @@ static int airoha_xpon_xgpon_resync_tx_locked(struct airoha_xpon *xpon)
 	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_DBG_RESYNC,
 	                         AIROHA_XGPON_SW_RESYNC_MASK,
 	                         AIROHA_XGPON_SW_RESYNC_MASK);
+	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_DBG_RESYNC,
+	                         AIROHA_XGPON_SW_RESYNC_MASK, 0);
 	readl_poll_timeout_atomic(xpon->xgpon_base + AIROHA_XGPON_DBG_RESYNC,
 	                          value, value & AIROHA_XGPON_TX_SYNC_READY, 1,
 	                          3000);
@@ -139,8 +141,12 @@ out_restore:
 		airoha_xpon_xgpon_set_tx_interface_stop(
 			xpon, AIROHA_XGPON_MBI_TX_STOP,
 			AIROHA_XGPON_MBI_TX_STOP_DONE, false);
-	airoha_xgpon_write(xpon, AIROHA_XGPON_US_PROF_VLD, profile_valid);
+	if (!ret)
+		airoha_xgpon_write(xpon, AIROHA_XGPON_US_PROF_VLD,
+		                   profile_valid);
 	mutex_unlock(&xpon->ploam_lock);
+	if (ret)
+		airoha_xpon_disarm_upstream(xpon, "tx-resync-failed");
 
 	return ret;
 }
@@ -683,9 +689,11 @@ void airoha_xpon_xgpon_stop_rx(struct airoha_xpon *xpon)
 	                     rx_ctrl & ~AIROHA_XGPON_PHY_RX_ENABLE);
 	if (xpon->mac_initialized)
 		airoha_xpon_xgpon_stop_mac_interfaces(xpon, "rx-deactivate");
+	airoha_xpon_clear_assignment(xpon);
+	if (xpon->mac_initialized)
+		airoha_xpon_clear_tconts(xpon);
 	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_SW_RST,
 	                         AIROHA_XGPON_MAC_RESET_RELEASED, 0);
-	airoha_xpon_clear_assignment(xpon);
 	WRITE_ONCE(xpon->onu_state, AIROHA_XGPON_O1);
 	WRITE_ONCE(xpon->mac_initialized, false);
 	xpon->crypto.default_ploam_ik_programmed = false;
@@ -707,9 +715,11 @@ void airoha_xpon_xgpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
 	atomic_set(&xpon->mac_restart_pending, 0);
 	if (xpon->mac_initialized)
 		airoha_xpon_xgpon_stop_mac_interfaces(xpon, reason);
+	airoha_xpon_clear_assignment(xpon);
+	if (xpon->mac_initialized)
+		airoha_xpon_clear_tconts(xpon);
 	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_SW_RST,
 	                         AIROHA_XGPON_MAC_RESET_RELEASED, 0);
-	airoha_xpon_clear_assignment(xpon);
 	airoha_xpon_set_onu_state(xpon, AIROHA_XGPON_O1);
 	WRITE_ONCE(xpon->mac_initialized, false);
 	xpon->crypto.default_ploam_ik_programmed = false;
@@ -840,12 +850,15 @@ void airoha_xpon_xgpon_advance(struct airoha_xpon *xpon, u32 phy_events,
 		if (ret) {
 			xpon->stats.tx_resync_failure_count++;
 			dev_warn_ratelimited(
-				xpon->dev, "XG-PON TX late resync failed: %d\n",
+				xpon->dev,
+				"XG-PON TX late resync failed: %d; resetting MAC epoch\n",
 				ret);
-		} else {
-			dev_info_ratelimited(
-				xpon->dev, "XG-PON TX late resync completed\n");
+			airoha_xpon_xgpon_restart_mac(xpon, "TX resync failed");
+			*delay = msecs_to_jiffies(AIROHA_XPON_LINK_POLL_MS);
+			return;
 		}
+		dev_info_ratelimited(
+			xpon->dev, "XG-PON TX late resync completed\n");
 	}
 
 	if ((phy_events & AIROHA_XGPON_PHY_INT_RX_RDY) && xpon->rx_active &&
