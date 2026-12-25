@@ -228,8 +228,6 @@ void airoha_xpon_omci_set_link(struct airoha_xpon_omci *omci, bool ready,
 		netif_tx_wake_all_queues(omci->netdev);
 	}
 	spin_unlock_irqrestore(&omci->lock, flags);
-	if (!ready)
-		netif_tx_disable(omci->netdev);
 }
 
 void airoha_xpon_omci_receive(struct airoha_xpon_omci *omci,

@@ -176,8 +176,6 @@ void airoha_xpon_oam_set_link(struct airoha_xpon_oam *oam, bool ready, u16 llid,
 		netif_tx_wake_all_queues(oam->netdev);
 	}
 	spin_unlock_irqrestore(&oam->lock, flags);
-	if (!ready)
-		netif_tx_disable(oam->netdev);
 }
 
 void airoha_xpon_oam_receive(struct airoha_xpon_oam *oam, struct sk_buff *skb,
