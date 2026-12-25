@@ -8,6 +8,7 @@
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
 #include <linux/skbuff.h>
+#include <linux/spinlock.h>
 
 #include "airoha-xpon-oam.h"
 
@@ -19,6 +20,8 @@
 struct airoha_xpon_oam {
 	struct net_device *pon_netdev;
 	struct net_device *netdev;
+	spinlock_t lock;
+	bool open;
 	u32 tx_context;
 };
 
@@ -32,19 +35,31 @@ static int airoha_xpon_oam_iflink(const struct net_device *netdev)
 static int airoha_xpon_oam_open(struct net_device *netdev)
 {
 	struct airoha_xpon_oam *oam = netdev_priv(netdev);
+	unsigned long flags;
 
-	netif_start_queue(netdev);
-	if (READ_ONCE(oam->tx_context) & AIROHA_OAM_CTX_READY)
+	spin_lock_irqsave(&oam->lock, flags);
+	oam->open = true;
+	if (READ_ONCE(oam->tx_context) & AIROHA_OAM_CTX_READY) {
 		netif_carrier_on(netdev);
-	else
+		netif_start_queue(netdev);
+	} else {
 		netif_carrier_off(netdev);
+		netif_stop_queue(netdev);
+	}
+	spin_unlock_irqrestore(&oam->lock, flags);
 	return 0;
 }
 
 static int airoha_xpon_oam_stop(struct net_device *netdev)
 {
-	netif_tx_disable(netdev);
+	struct airoha_xpon_oam *oam = netdev_priv(netdev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&oam->lock, flags);
+	oam->open = false;
 	netif_carrier_off(netdev);
+	spin_unlock_irqrestore(&oam->lock, flags);
+	netif_tx_disable(netdev);
 	return 0;
 }
 
@@ -108,6 +123,7 @@ airoha_xpon_oam_create_rtnl(struct device *dev, struct net_device *pon_netdev)
 		return ERR_PTR(-ENOMEM);
 
 	oam = netdev_priv(netdev);
+	spin_lock_init(&oam->lock);
 	oam->pon_netdev = pon_netdev;
 	oam->netdev = netdev;
 	SET_NETDEV_DEV(netdev, dev);
@@ -139,6 +155,7 @@ void airoha_xpon_oam_destroy_rtnl(struct airoha_xpon_oam *oam)
 void airoha_xpon_oam_set_link(struct airoha_xpon_oam *oam, bool ready, u16 llid,
                               u8 channel)
 {
+	unsigned long flags;
 	u32 context;
 
 	if (!oam)
@@ -148,15 +165,19 @@ void airoha_xpon_oam_set_link(struct airoha_xpon_oam *oam, bool ready, u16 llid,
 	          FIELD_PREP(AIROHA_OAM_CTX_CHANNEL_MASK, channel);
 	if (ready)
 		context |= AIROHA_OAM_CTX_READY;
-	WRITE_ONCE(oam->tx_context, context);
 
+	spin_lock_irqsave(&oam->lock, flags);
+	WRITE_ONCE(oam->tx_context, context);
 	if (!ready) {
 		netif_carrier_off(oam->netdev);
-		netif_tx_disable(oam->netdev);
-	} else if (netif_running(oam->netdev)) {
+		netif_tx_stop_all_queues(oam->netdev);
+	} else if (oam->open) {
 		netif_carrier_on(oam->netdev);
 		netif_tx_wake_all_queues(oam->netdev);
 	}
+	spin_unlock_irqrestore(&oam->lock, flags);
+	if (!ready)
+		netif_tx_disable(oam->netdev);
 }
 
 void airoha_xpon_oam_receive(struct airoha_xpon_oam *oam, struct sk_buff *skb,

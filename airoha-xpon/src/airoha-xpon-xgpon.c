@@ -152,7 +152,7 @@ void airoha_xpon_set_onu_state(struct airoha_xpon *xpon,
 	                         AIROHA_XGPON_ACTIVATION_STATE_MASK,
 	                         FIELD_PREP(AIROHA_XGPON_ACTIVATION_STATE_MASK,
 	                                    state));
-	xpon->onu_state = state;
+	WRITE_ONCE(xpon->onu_state, state);
 	airoha_xpon_leds_update(xpon);
 }
 
@@ -524,8 +524,8 @@ static int airoha_xpon_xgpon_start_control(struct airoha_xpon *xpon)
 	                   AIROHA_XGPON_INT_ACTIVATION_MASK |
 	                           AIROHA_XGPON_INT_FIFO_ERROR);
 	xpon->xgpon_irq_enabled = true;
-	xpon->mac_initialized = true;
-	xpon->lifecycle = AIROHA_XPON_PROTOCOL_ACTIVATING;
+	WRITE_ONCE(xpon->mac_initialized, true);
+	WRITE_ONCE(xpon->lifecycle, AIROHA_XPON_PROTOCOL_ACTIVATING);
 
 	dev_info(
 		xpon->dev,
@@ -573,8 +573,8 @@ int airoha_xpon_xgpon_start_rx(struct airoha_xpon *xpon)
 			xpon->frontend_link.pma_xpon_setting0,
 			xpon->frontend_link.pma_xpon_setting1);
 		if (!ret) {
-			xpon->pcs_profile = pcs_mode;
-			xpon->pcs_profile_valid = true;
+			WRITE_ONCE(xpon->pcs_profile, pcs_mode);
+			WRITE_ONCE(xpon->pcs_profile_valid, true);
 		}
 	} else {
 		usleep_range(2000, 2500);
@@ -682,14 +682,14 @@ void airoha_xpon_xgpon_stop_rx(struct airoha_xpon *xpon)
 	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_SW_RST,
 	                         AIROHA_XGPON_MAC_RESET_RELEASED, 0);
 	airoha_xpon_clear_assignment(xpon);
-	xpon->onu_state = AIROHA_XGPON_O1;
-	xpon->mac_initialized = false;
+	WRITE_ONCE(xpon->onu_state, AIROHA_XGPON_O1);
+	WRITE_ONCE(xpon->mac_initialized, false);
 	xpon->crypto.default_ploam_ik_programmed = false;
 	xpon->crypto.activation_keys_programmed = false;
 	xpon->crypto.o4_key_switch_observed = false;
-	xpon->burst_profile_programmed = false;
+	WRITE_ONCE(xpon->burst_profile_programmed, false);
 	xpon->rx_active = false;
-	xpon->lifecycle = AIROHA_XPON_WAIT_OPTICAL_SIGNAL;
+	WRITE_ONCE(xpon->lifecycle, AIROHA_XPON_WAIT_OPTICAL_SIGNAL);
 }
 
 void airoha_xpon_xgpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
@@ -706,12 +706,12 @@ void airoha_xpon_xgpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
 	                         AIROHA_XGPON_MAC_RESET_RELEASED, 0);
 	airoha_xpon_clear_assignment(xpon);
 	airoha_xpon_set_onu_state(xpon, AIROHA_XGPON_O1);
-	xpon->mac_initialized = false;
+	WRITE_ONCE(xpon->mac_initialized, false);
 	xpon->crypto.default_ploam_ik_programmed = false;
 	xpon->crypto.activation_keys_programmed = false;
 	xpon->crypto.o4_key_switch_observed = false;
-	xpon->burst_profile_programmed = false;
-	xpon->lifecycle = AIROHA_XPON_WAIT_LINE_SYNC;
+	WRITE_ONCE(xpon->burst_profile_programmed, false);
+	WRITE_ONCE(xpon->lifecycle, AIROHA_XPON_WAIT_LINE_SYNC);
 
 	dev_info(xpon->dev, "XG-PON MAC epoch reset (%s); PHY RX retained\n",
 	         reason);
@@ -741,7 +741,7 @@ static void airoha_xpon_xgpon_recover_no_sync(struct airoha_xpon *xpon,
 	airoha_xpon_xgpon_stop_rx(xpon);
 	if (full_reinit) {
 		airoha_xpon_xgpon_hold_digital_rx_reset(xpon);
-		xpon->pcs_profile_valid = false;
+		WRITE_ONCE(xpon->pcs_profile_valid, false);
 		xpon->stats.full_reinit_count++;
 		dev_warn_ratelimited(
 			xpon->dev,

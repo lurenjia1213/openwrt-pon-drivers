@@ -105,9 +105,9 @@ void airoha_xpon_clear_assignment(struct airoha_xpon *xpon)
 		xpon, AIROHA_XGPON_ONU_ID,
 		AIROHA_XGPON_ONU_ID_VALID | AIROHA_XGPON_ONU_ID_MASK, 0x3ff);
 	airoha_xpon_reset_data_key_exchange(xpon);
-	xpon->onu_id = 0x3ff;
+	WRITE_ONCE(xpon->onu_id, 0x3ff);
 	xpon->eqd = 0;
-	xpon->service_ready = false;
+	WRITE_ONCE(xpon->service_ready, false);
 	xpon->data_path.count = 0;
 	WRITE_ONCE(xpon->data_path.pending_count, 0);
 	atomic_set(&xpon->data_path_retry_pending, 0);
@@ -457,7 +457,7 @@ void airoha_xpon_retry_data_paths(struct airoha_xpon *xpon)
 	 * Only unicast lookups defer, so the applied set carries a service GEM.
 	 * pond cleared service_ready on -EAGAIN and learns of this apply late.
 	 */
-	xpon->service_ready = true;
+	WRITE_ONCE(xpon->service_ready, true);
 	airoha_xpon_leds_update(xpon);
 }
 
@@ -506,7 +506,7 @@ int airoha_xpon_clear_data_path(struct airoha_xpon *xpon)
 		xpon->data_path.gem_id = 0;
 		xpon->data_path.tcont = 0;
 		xpon->data_path.configured = false;
-		xpon->service_ready = false;
+		WRITE_ONCE(xpon->service_ready, false);
 		airoha_xpon_leds_update(xpon);
 		dev_info(xpon->dev, "data path cleared\n");
 	}
@@ -601,12 +601,12 @@ static int airoha_xpon_program_profile(struct airoha_xpon *xpon,
 			return ret;
 	}
 
-	xpon->burst_profile_programmed = true;
+	WRITE_ONCE(xpon->burst_profile_programmed, true);
 
 	/* Profile validity follows integrity keys, TX sync, and BEN preparation. */
 	ret = airoha_xpon_try_arm_upstream(xpon);
 	if (ret || !READ_ONCE(xpon->tx_armed)) {
-		xpon->burst_profile_programmed = false;
+		WRITE_ONCE(xpon->burst_profile_programmed, false);
 		return ret ?: -EAGAIN;
 	}
 
@@ -937,7 +937,7 @@ static int airoha_xpon_accept_assign_onu_id(struct airoha_xpon *xpon,
 		                         AIROHA_XGPON_BROADCAST_ID);
 		return ret;
 	}
-	xpon->onu_id = onu_id;
+	WRITE_ONCE(xpon->onu_id, onu_id);
 	airoha_xpon_set_onu_state(xpon, AIROHA_XGPON_O4);
 
 	dev_info(

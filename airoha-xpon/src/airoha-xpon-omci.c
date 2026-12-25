@@ -8,6 +8,7 @@
 #include <linux/netdevice.h>
 #include <linux/rtnetlink.h>
 #include <linux/skbuff.h>
+#include <linux/spinlock.h>
 #include <linux/unaligned.h>
 
 #include "airoha-xpon-omci.h"
@@ -27,6 +28,8 @@ struct airoha_xpon_omci {
 	struct device *parent;
 	struct net_device *pon_netdev;
 	struct net_device *netdev;
+	spinlock_t lock;
+	bool open;
 
 	/* A single context publishes OMCC and OIK for the same O5 epoch. */
 	u32 tx_context;
@@ -43,21 +46,32 @@ static int airoha_xpon_omci_iflink(const struct net_device *netdev)
 static int airoha_xpon_omci_open(struct net_device *netdev)
 {
 	struct airoha_xpon_omci *omci = netdev_priv(netdev);
-	u32 context = READ_ONCE(omci->tx_context);
+	unsigned long flags;
 
-	netif_start_queue(netdev);
-	if (context & AIROHA_OMCI_CTX_READY)
+	spin_lock_irqsave(&omci->lock, flags);
+	omci->open = true;
+	if (READ_ONCE(omci->tx_context) & AIROHA_OMCI_CTX_READY) {
 		netif_carrier_on(netdev);
-	else
+		netif_start_queue(netdev);
+	} else {
 		netif_carrier_off(netdev);
+		netif_stop_queue(netdev);
+	}
+	spin_unlock_irqrestore(&omci->lock, flags);
 
 	return 0;
 }
 
 static int airoha_xpon_omci_stop(struct net_device *netdev)
 {
-	netif_tx_disable(netdev);
+	struct airoha_xpon_omci *omci = netdev_priv(netdev);
+	unsigned long flags;
+
+	spin_lock_irqsave(&omci->lock, flags);
+	omci->open = false;
 	netif_carrier_off(netdev);
+	spin_unlock_irqrestore(&omci->lock, flags);
+	netif_tx_disable(netdev);
 	return 0;
 }
 
@@ -159,6 +173,7 @@ airoha_xpon_omci_create_rtnl(struct device *dev, struct net_device *pon_netdev)
 		return ERR_PTR(-ENOMEM);
 
 	omci = netdev_priv(netdev);
+	spin_lock_init(&omci->lock);
 	omci->parent = dev;
 	omci->pon_netdev = pon_netdev;
 	omci->netdev = netdev;
@@ -191,6 +206,7 @@ void airoha_xpon_omci_destroy_rtnl(struct airoha_xpon_omci *omci)
 void airoha_xpon_omci_set_link(struct airoha_xpon_omci *omci, bool ready,
                                u16 omcc_id, u8 key_index)
 {
+	unsigned long flags;
 	u32 context;
 
 	if (!omci)
@@ -201,15 +217,19 @@ void airoha_xpon_omci_set_link(struct airoha_xpon_omci *omci, bool ready,
 		context |= AIROHA_OMCI_CTX_KEY_INDEX;
 	if (ready)
 		context |= AIROHA_OMCI_CTX_READY;
-	WRITE_ONCE(omci->tx_context, context);
 
+	spin_lock_irqsave(&omci->lock, flags);
+	WRITE_ONCE(omci->tx_context, context);
 	if (!ready) {
 		netif_carrier_off(omci->netdev);
-		netif_tx_disable(omci->netdev);
-	} else if (netif_running(omci->netdev)) {
+		netif_tx_stop_all_queues(omci->netdev);
+	} else if (omci->open) {
 		netif_carrier_on(omci->netdev);
 		netif_tx_wake_all_queues(omci->netdev);
 	}
+	spin_unlock_irqrestore(&omci->lock, flags);
+	if (!ready)
+		netif_tx_disable(omci->netdev);
 }
 
 void airoha_xpon_omci_receive(struct airoha_xpon_omci *omci,

@@ -204,21 +204,21 @@ static ssize_t data_path_show(struct device *dev, struct device_attribute *attr,
 	ssize_t len;
 	unsigned int i;
 
+	mutex_lock(&xpon->state_lock);
 	len = sysfs_emit(buf, "configured=%d count=%u pending=%u",
-	                 READ_ONCE(xpon->data_path.configured),
-	                 READ_ONCE(xpon->data_path.count),
-	                 READ_ONCE(xpon->data_path.pending_count));
-	for (i = 0; i < READ_ONCE(xpon->data_path.count); i++) {
+	                 xpon->data_path.configured,
+	                 xpon->data_path.count,
+	                 xpon->data_path.pending_count);
+	for (i = 0; i < xpon->data_path.count; i++) {
 		const struct airoha_xpon_data_path_entry *path =
 			&xpon->data_path.entries[i];
 
 		len += sysfs_emit_at(buf, len, " path=%u:%u:%u:%02x:%u",
-		                     READ_ONCE(path->alloc_id),
-		                     READ_ONCE(path->gem_id),
-		                     READ_ONCE(path->vlan_id),
-		                     READ_ONCE(path->pbit_mask),
-		                     READ_ONCE(path->multicast));
+		                     path->alloc_id, path->gem_id,
+		                     path->vlan_id, path->pbit_mask,
+		                     path->multicast);
 	}
+	mutex_unlock(&xpon->state_lock);
 	return len + sysfs_emit_at(buf, len, "\n");
 }
 
@@ -325,7 +325,7 @@ static ssize_t service_ready_store(struct device *dev,
 	            !xpon->data_path.configured)) {
 		ret = -ENOLINK;
 	} else {
-		xpon->service_ready = ready;
+		WRITE_ONCE(xpon->service_ready, ready);
 		airoha_xpon_leds_update(xpon);
 		ret = 0;
 	}

@@ -462,11 +462,11 @@ static void airoha_xpon_link_work(struct work_struct *work)
 
 	/* The active digital PCS supplies LOS when provider signal validity is absent. */
 	if (optical.signal_valid) {
-		xpon->optical_signal = optical.signal_present;
+		WRITE_ONCE(xpon->optical_signal, optical.signal_present);
 	} else if (airoha_xpon_mode_is_epon(xpon->active_mode)) {
-		xpon->optical_signal = !airoha_xpon_epon_los(xpon);
+		WRITE_ONCE(xpon->optical_signal, !airoha_xpon_epon_los(xpon));
 	} else {
-		xpon->optical_signal = !airoha_xpon_xgpon_los(xpon);
+		WRITE_ONCE(xpon->optical_signal, !airoha_xpon_xgpon_los(xpon));
 	}
 	airoha_xpon_leds_update(xpon);
 

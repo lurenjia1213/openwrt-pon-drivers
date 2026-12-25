@@ -420,7 +420,7 @@ static void airoha_xpon_epon_reset_registration(struct airoha_xpon *xpon)
 	airoha_xpon_oam_set_link(xpon->oam, false, 0, 0);
 	airoha_xpon_set_data_path_link(xpon, false);
 	airoha_eth_pon_configure_epon(xpon->pon_netdev, 0, false);
-	xpon->service_ready = false;
+	WRITE_ONCE(xpon->service_ready, false);
 	xpon->data_path.count = 0;
 	xpon->data_path.configured = false;
 
@@ -626,8 +626,9 @@ static int airoha_xpon_epon_start_1g_rx(struct airoha_xpon *xpon, bool retrain)
 			xpon->frontend_link.pma_xpon_setting0,
 			xpon->frontend_link.pma_xpon_setting1);
 		if (!ret) {
-			xpon->pcs_profile = AIROHA_PCS_PON_MODE_EPON_1G;
-			xpon->pcs_profile_valid = true;
+			WRITE_ONCE(xpon->pcs_profile,
+			           AIROHA_PCS_PON_MODE_EPON_1G);
+			WRITE_ONCE(xpon->pcs_profile_valid, true);
 		}
 	}
 	if (ret)
@@ -668,8 +669,8 @@ int airoha_xpon_epon_start_rx(struct airoha_xpon *xpon)
 			xpon->frontend_link.pma_xpon_setting0,
 			xpon->frontend_link.pma_xpon_setting1);
 		if (!ret) {
-			xpon->pcs_profile = pcs_mode;
-			xpon->pcs_profile_valid = true;
+			WRITE_ONCE(xpon->pcs_profile, pcs_mode);
+			WRITE_ONCE(xpon->pcs_profile_valid, true);
 		}
 	}
 	if (ret)
@@ -1371,7 +1372,7 @@ int airoha_xpon_epon_advance(struct airoha_xpon *xpon, u32 phy_events,
 	xpon->epon.recovery_count++;
 	full_reinit = xpon->epon.recovery_count % 5 == 0;
 	if (full_reinit) {
-		xpon->pcs_profile_valid = false;
+		WRITE_ONCE(xpon->pcs_profile_valid, false);
 		xpon->epon.full_reinit_count++;
 		dev_warn_ratelimited(
 			xpon->dev,
