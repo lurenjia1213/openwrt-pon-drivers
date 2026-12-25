@@ -248,6 +248,7 @@ struct airoha_xpon_data_path_entry {
 	 * allocate T-CONTs and QDMA flows.
 	 */
 	bool multicast;
+	bool us_encrypt;
 };
 
 struct airoha_xpon_data_path_state {

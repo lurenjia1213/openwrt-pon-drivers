@@ -213,10 +213,21 @@ static ssize_t data_path_show(struct device *dev, struct device_attribute *attr,
 		const struct airoha_xpon_data_path_entry *path =
 			&xpon->data_path.entries[i];
 
-		len += sysfs_emit_at(buf, len, " path=%u:%u:%u:%02x:%u",
-		                     path->alloc_id, path->gem_id,
-		                     path->vlan_id, path->pbit_mask,
-		                     path->multicast);
+		/*
+		 * Keep the 5-field format for existing pond parsers when
+		 * upstream encryption is off; append the 6th field only when set.
+		 */
+		if (path->us_encrypt)
+			len += sysfs_emit_at(buf, len,
+			                     " path=%u:%u:%u:%02x:%u:1",
+			                     path->alloc_id, path->gem_id,
+			                     path->vlan_id, path->pbit_mask,
+			                     path->multicast);
+		else
+			len += sysfs_emit_at(buf, len, " path=%u:%u:%u:%02x:%u",
+			                     path->alloc_id, path->gem_id,
+			                     path->vlan_id, path->pbit_mask,
+			                     path->multicast);
 	}
 	mutex_unlock(&xpon->state_lock);
 	return len + sysfs_emit_at(buf, len, "\n");
@@ -230,7 +241,7 @@ static ssize_t data_path_store(struct device *dev,
 	struct airoha_xpon_data_path_entry *paths;
 	char *input, *cursor, *token;
 	unsigned int alloc_id, gem_id, vlan_id;
-	unsigned int pbit_mask, multicast;
+	unsigned int pbit_mask, multicast, us_encrypt;
 	unsigned int path_count = 0;
 	int fields, parsed_len, ret;
 
@@ -257,21 +268,33 @@ static ssize_t data_path_store(struct device *dev,
 			if (!*token)
 				continue;
 			multicast = 0;
+			us_encrypt = 0;
 			parsed_len = 0;
-			fields = sscanf(token, "%u:%u:%u:%x:%u%n", &alloc_id,
+			fields = sscanf(token, "%u:%u:%u:%x:%u:%u%n", &alloc_id,
 			                &gem_id, &vlan_id, &pbit_mask,
-			                &multicast, &parsed_len);
-			if (fields != 5 || token[parsed_len]) {
+			                &multicast, &us_encrypt, &parsed_len);
+			if (fields != 6 || token[parsed_len]) {
+				multicast = 0;
+				us_encrypt = 0;
+				parsed_len = 0;
+				fields = sscanf(token, "%u:%u:%u:%x:%u%n",
+				                &alloc_id, &gem_id, &vlan_id,
+				                &pbit_mask, &multicast,
+				                &parsed_len);
+			}
+			if ((fields != 5 && fields != 6) || token[parsed_len]) {
 				/* Older ponctl releases use a four-field plain GEM format. */
 				multicast = 0;
+				us_encrypt = 0;
 				parsed_len = 0;
 				fields = sscanf(token, "%u:%u:%u:%x%n",
 				                &alloc_id, &gem_id, &vlan_id,
 				                &pbit_mask, &parsed_len);
 			}
 			if (path_count == AIROHA_XPON_MAX_DATA_PATHS ||
-			    (fields != 4 && fields != 5) || token[parsed_len] ||
-			    multicast > 1 ||
+			    (fields != 4 && fields != 5 && fields != 6) ||
+			    token[parsed_len] || multicast > 1 ||
+			    us_encrypt > 1 || (multicast && us_encrypt) ||
 			    (!multicast && alloc_id > 0x3fff) ||
 			    (multicast && alloc_id != 0xffff) ||
 			    gem_id > 0xffff ||
@@ -286,6 +309,7 @@ static ssize_t data_path_store(struct device *dev,
 			paths[path_count].vlan_id = vlan_id;
 			paths[path_count].pbit_mask = pbit_mask;
 			paths[path_count].multicast = multicast;
+			paths[path_count].us_encrypt = us_encrypt;
 			path_count++;
 		}
 		kfree(input);

@@ -268,7 +268,7 @@ static int airoha_xpon_remove_tcont(struct airoha_xpon *xpon, u16 alloc_id)
 }
 
 static int airoha_xpon_set_gem(struct airoha_xpon *xpon, u16 gem_id, bool valid,
-                               bool unicast)
+                               bool unicast, bool us_encrypt)
 {
 	u32 command;
 
@@ -278,6 +278,8 @@ static int airoha_xpon_set_gem(struct airoha_xpon *xpon, u16 gem_id, bool valid,
 		command |= AIROHA_XGPON_GEM_VALID;
 	if (unicast)
 		command |= AIROHA_XGPON_GEM_UNICAST;
+	if (valid && unicast && us_encrypt)
+		command |= AIROHA_XGPON_GEM_US_ENCRYPT;
 
 	/* Key_Control installs the downstream key; GEM settings control US_ENCRYPT. */
 	airoha_xgpon_write(xpon, AIROHA_XGPON_GEM_PORT_CFG, command);
@@ -355,7 +357,8 @@ static int airoha_xpon_apply_data_paths_locked(
 	airoha_xpon_set_data_path_link(xpon, false);
 	for (i = 0; i < count; i++) {
 		ret = airoha_xpon_set_gem(xpon, next[i].gem_id, true,
-		                          !next[i].multicast);
+		                          !next[i].multicast,
+		                          next[i].us_encrypt);
 		if (ret)
 			goto out_ploam;
 		if (next[i].multicast)
@@ -381,7 +384,7 @@ static int airoha_xpon_apply_data_paths_locked(
 
 		if (!airoha_xpon_data_path_has_gem(next, count, old->gem_id))
 			airoha_xpon_set_gem(xpon, old->gem_id, false,
-			                    !old->multicast);
+			                    !old->multicast, false);
 	}
 	memcpy(xpon->data_path.entries, next, sizeof(next[0]) * count);
 	xpon->data_path.count = count;
@@ -419,7 +422,8 @@ int airoha_xpon_replace_data_paths(
 		if ((!requested[i].multicast &&
 		     requested[i].alloc_id > 0x3fff) ||
 		    (requested[i].multicast &&
-		     requested[i].alloc_id != 0xffff) ||
+		     (requested[i].alloc_id != 0xffff ||
+		      requested[i].us_encrypt)) ||
 		    (requested[i].vlan_id > 4094 &&
 		     requested[i].vlan_id != AIROHA_PON_VID_ANY) ||
 		    !requested[i].pbit_mask)
@@ -501,7 +505,7 @@ int airoha_xpon_clear_data_path(struct airoha_xpon *xpon)
 		for (i = 0; i < xpon->data_path.count; i++) {
 			ret = airoha_xpon_set_gem(
 				xpon, xpon->data_path.entries[i].gem_id, false,
-				!xpon->data_path.entries[i].multicast);
+				!xpon->data_path.entries[i].multicast, false);
 			if (ret)
 				break;
 		}
@@ -625,7 +629,7 @@ static int airoha_xpon_program_profile(struct airoha_xpon *xpon,
 
 static int airoha_xpon_send_ploamu(struct airoha_xpon *xpon, const u8 *message)
 {
-	u32 status;
+	u32 key_index, status, word0;
 	unsigned int i;
 
 	if (!xpon->tx_armed) {
@@ -640,7 +644,12 @@ static int airoha_xpon_send_ploamu(struct airoha_xpon *xpon, const u8 *message)
 	    AIROHA_XGPON_PLOAMU_WORDS)
 		return -ENOSPC;
 
-	for (i = 0; i < AIROHA_XGPON_PLOAMU_WORDS; i++)
+	/* Byte 3 of word 0 selects the hardware PIK group for PLOAMu MIC. */
+	key_index = airoha_xgpon_read(xpon, AIROHA_XGPON_CUR_KIDX);
+	word0 = (airoha_xpon_bytes_to_u32(message) & ~0xffU) |
+	        !!(key_index & AIROHA_XGPON_CUR_PIK_INDEX);
+	airoha_xgpon_write(xpon, AIROHA_XGPON_PLOAMU_WDATA, word0);
+	for (i = 1; i < AIROHA_XGPON_PLOAMU_WORDS; i++)
 		airoha_xgpon_write(xpon, AIROHA_XGPON_PLOAMU_WDATA,
 		                   airoha_xpon_bytes_to_u32(message + i * 4));
 
@@ -776,12 +785,17 @@ static int airoha_xpon_handle_key_control(struct airoha_xpon *xpon,
 		                   AIROHA_XGPON_KEY_WAIT_CONFIRM &&
 		           xpon->crypto.pending_data_key_index ==
 		                   data_key_index;
+		/*
+		 * If the OLT abandons an unconfirmed pending slot and issues
+		 * Generate for the other slot, retire the stale pending slot's
+		 * RX-valid bit (unless it is also the currently active slot).
+		 */
 		if (xpon->crypto.exchange_state ==
 		            AIROHA_XGPON_KEY_WAIT_CONFIRM &&
-		    !repeated) {
-			ret = -EBUSY;
-			goto error;
-		}
+		    !repeated &&
+		    xpon->crypto.pending_data_key_index !=
+		            xpon->crypto.active_data_key_index)
+			airoha_xpon_retire_other_data_key(xpon, data_key_index);
 
 		if (!repeated) {
 			ret = airoha_xpon_get_active_kek(xpon, kek);
@@ -934,7 +948,7 @@ static int airoha_xpon_accept_assign_onu_id(struct airoha_xpon *xpon,
 	                         AIROHA_XGPON_ONU_ID_VALID |
 	                                 AIROHA_XGPON_ONU_ID_MASK,
 	                         AIROHA_XGPON_ONU_ID_VALID | onu_id);
-	ret = airoha_xpon_set_gem(xpon, onu_id, true, true);
+	ret = airoha_xpon_set_gem(xpon, onu_id, true, true, false);
 	if (ret) {
 		/* Roll back ONU_ID.valid if GEM installation fails. */
 		airoha_xgpon_update_bits(xpon, AIROHA_XGPON_ONU_ID,

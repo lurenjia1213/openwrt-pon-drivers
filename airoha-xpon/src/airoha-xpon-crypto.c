@@ -214,11 +214,12 @@ int airoha_xpon_install_omci_msk(struct airoha_xpon *xpon, const u8 key[16])
 	destination = next_pik1 ? AIROHA_XGPON_KEK1_0 : AIROHA_XGPON_KEK0_0;
 	airoha_xpon_copy_key_words(xpon, AIROHA_XGPON_HW_GENK_0, destination);
 
-	/* SW_SET_KIDX holds independent key-domain selectors; preserve the PIK
-	 * and data-key selectors when changing the OIK index.
+	/* SW_SET_KIDX holds independent key-domain selectors; clear PIK enable
+	 * so stale O2/O3 bits cannot trigger a PIK switch alongside OIK.
 	 */
 	switch_value = airoha_xgpon_read(xpon, AIROHA_XGPON_SW_SET_KIDX);
-	switch_value &= ~(AIROHA_XGPON_SW_SET_OIK_INDEX |
+	switch_value &= ~(AIROHA_XGPON_SW_SET_PIK_ENABLE |
+	                  AIROHA_XGPON_SW_SET_OIK_INDEX |
 	                  AIROHA_XGPON_SW_SET_OIK_ENABLE);
 	if (next_oik1)
 		switch_value |= AIROHA_XGPON_SW_SET_OIK_INDEX;
@@ -361,14 +362,28 @@ int airoha_xpon_set_data_key_rx_valid(struct airoha_xpon *xpon, u8 index)
 
 int airoha_xpon_activate_data_key(struct airoha_xpon *xpon, u8 index)
 {
+	bool encrypted_gem_active = false;
+	bool live_slot_rotation;
 	u32 status, value;
+	unsigned int i;
 	int ret;
 
 	if (index != 1 && index != 2)
 		return -EINVAL;
 
-	/* Switch the upstream slot with US valid cleared. INT_STATUS[7] is a W1C
-	 * completion bit outside INT_ENABLE.
+	live_slot_rotation = xpon->crypto.active_data_key_index != 0 &&
+	                     xpon->crypto.active_data_key_index != index;
+	for (i = 0; i < xpon->data_path.count; i++) {
+		if (xpon->data_path.entries[i].us_encrypt) {
+			encrypted_gem_active = true;
+			break;
+		}
+	}
+
+	/*
+	 * Select the upstream slot and enable US AES key valid. INT_STATUS[7]
+	 * is a W1C completion bit outside INT_ENABLE, asserted only when the
+	 * MAC drains an active upstream encrypted XGEM pipeline into a new slot.
 	 */
 	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
 	                   AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE);
@@ -377,7 +392,18 @@ int airoha_xpon_activate_data_key(struct airoha_xpon *xpon, u8 index)
 	           AIROHA_XGPON_US_AES_KEY_INDEX);
 	if (index == 2)
 		value |= AIROHA_XGPON_US_AES_KEY_INDEX;
+	value |= AIROHA_XGPON_US_AES_KEY_VALID;
 	airoha_xgpon_write(xpon, AIROHA_XGPON_US_AES_KEY_CTRL, value);
+
+	if (!live_slot_rotation || !encrypted_gem_active) {
+		status = airoha_xgpon_read(xpon, AIROHA_XGPON_INT_STATUS);
+		if (status & AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE)
+			airoha_xgpon_write(
+				xpon, AIROHA_XGPON_INT_STATUS,
+				AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE);
+		return 0;
+	}
+
 	ret = readl_poll_timeout_atomic(
 		xpon->xgpon_base + AIROHA_XGPON_INT_STATUS, status,
 		status & AIROHA_XGPON_INT_AES_KEY_SWITCH_DONE, 1, 3000);

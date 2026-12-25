@@ -20,6 +20,10 @@ struct airoha_xpon {
         u8 data_keys[2][16];
     } crypto;
     struct {
+        unsigned int count;
+        struct { bool us_encrypt; } entries[4];
+    } data_path;
+    struct {
         u32 sn_request_count, sn_sent_count, ranging_request_count, registration_sent_count;
         u32 latched_fifo_error, latched_tx_error, latched_rx_error, latched_bwm_check;
         u32 mac_error_irq_count, rx_mbi_header_overrun_irq_count;
@@ -59,8 +63,21 @@ int main(void)
     struct airoha_xpon x = { .active_mode_valid = true, .mac_initialized = true,
         .onu_state = AIROHA_XGPON_O5, .aes_restart_limit = 1,
         .crypto = { .exchange_state = AIROHA_XGPON_KEY_WAIT_CONFIRM,
-                    .pending_data_key_index = 2, .active_data_key_index = 1 } };
+                    .pending_data_key_index = 1, .active_data_key_index = 0 } };
+    u8 confirm1[8] = { [5] = AIROHA_XGPON_KEY_CONTROL_CONFIRM, [6] = 1, [7] = 1 };
     u8 confirm[8] = { [5] = AIROHA_XGPON_KEY_CONTROL_CONFIRM, [6] = 2, [7] = 1 };
+
+    /* Initial key confirmation without active upstream encrypted GEM must not time out. */
+    assert(!airoha_xpon_handle_key_control(&x, confirm1));
+    assert(x.crypto.active_data_key_index == 1 && reports == 1 && retired == 1);
+    assert(!x.mac_restart_pending);
+
+    /* Live rotation with an active upstream encrypted GEM requires SWITCH_DONE. */
+    reports = retired = 0;
+    x.data_path.count = 1;
+    x.data_path.entries[0].us_encrypt = true;
+    x.crypto.exchange_state = AIROHA_XGPON_KEY_WAIT_CONFIRM;
+    x.crypto.pending_data_key_index = 2;
     assert(airoha_xpon_handle_key_control(&x, confirm) == -ETIMEDOUT);
     assert(x.mac_restart_pending == AIROHA_XPON_RESTART_AES_TIMEOUT);
     assert(x.crypto.active_data_key_index == 1 && !reports && !retired);
