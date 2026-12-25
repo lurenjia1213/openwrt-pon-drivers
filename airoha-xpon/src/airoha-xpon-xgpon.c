@@ -661,12 +661,13 @@ void airoha_xpon_xgpon_stop_rx(struct airoha_xpon *xpon)
 	u32 rx_ctrl;
 	int ret;
 
-	atomic_set(&xpon->tx_resync_pending, 0);
 	if (xpon->xgpon_irq_enabled) {
 		airoha_xgpon_write(xpon, AIROHA_XGPON_INT_ENABLE, 0);
 		xpon->xgpon_irq_enabled = false;
 		synchronize_irq(xpon->mac_irq);
 	}
+	atomic_set(&xpon->tx_resync_pending, 0);
+	atomic_set(&xpon->mac_restart_pending, 0);
 
 	airoha_xpon_xgpon_counters_update(xpon);
 	ret = airoha_pcs_pon_stop_rx(xpon->pcs);
@@ -694,10 +695,11 @@ void airoha_xpon_xgpon_stop_rx(struct airoha_xpon *xpon)
 void airoha_xpon_xgpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
 {
 	airoha_xpon_xgpon_counters_update(xpon);
-	atomic_set(&xpon->tx_resync_pending, 0);
 	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_ENABLE, 0);
 	xpon->xgpon_irq_enabled = false;
 	synchronize_irq(xpon->mac_irq);
+	atomic_set(&xpon->tx_resync_pending, 0);
+	atomic_set(&xpon->mac_restart_pending, 0);
 	if (xpon->mac_initialized)
 		airoha_xpon_xgpon_stop_mac_interfaces(xpon, reason);
 	airoha_xgpon_update_bits(xpon, AIROHA_XGPON_SW_RST,
