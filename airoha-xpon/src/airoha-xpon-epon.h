@@ -7,6 +7,8 @@
 
 #include "airoha-xpon-netlink.h"
 
+#define AIROHA_XEPON_PCS_INT_LASER_LOSS BIT(24)
+
 struct airoha_xpon;
 struct seq_file;
 

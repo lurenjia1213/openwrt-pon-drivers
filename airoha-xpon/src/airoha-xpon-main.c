@@ -378,9 +378,12 @@ static bool airoha_xpon_handle_optical_loss_locked(struct airoha_xpon *xpon,
                                                    u32 phy_events,
                                                    unsigned long *delay)
 {
+	bool epon = airoha_xpon_mode_is_epon(xpon->active_mode);
+	bool los_irq = epon ? !!(phy_events & AIROHA_XEPON_PCS_INT_LASER_LOSS) :
+	                      !!(phy_events & AIROHA_XGPON_PHY_INT_RX_LOS);
+
 	/* PMA PLUG_OUT precedes digital RX shutdown on RX_LOS. */
-	if (!airoha_xpon_mode_is_epon(xpon->active_mode) &&
-	    (phy_events & AIROHA_XGPON_PHY_INT_RX_LOS)) {
+	if (los_irq) {
 		if (xpon->rx_active) {
 			/* Preserve the edge source separately from the next polled LOS level. */
 			dev_info(
@@ -470,6 +473,7 @@ static void airoha_xpon_link_work(struct work_struct *work)
 			goto out_no_requeue;
 		ret = airoha_xpon_prepare_frontend_locked(xpon);
 		if (ret) {
+			atomic_or(phy_events, &xpon->phy_events);
 			xpon->last_start_error = ret;
 			xpon->lifecycle = AIROHA_XPON_ERROR;
 			if (xpon->frontend_fatal_error)
@@ -485,6 +489,22 @@ static void airoha_xpon_link_work(struct work_struct *work)
 		airoha_xpon_xgpon_drain_ploamd_locked(xpon);
 
 	if (ret) {
+		u32 los_mask = airoha_xpon_mode_is_epon(xpon->active_mode) ?
+		                       AIROHA_XEPON_PCS_INT_LASER_LOSS :
+		                       AIROHA_XGPON_PHY_INT_RX_LOS;
+
+		/*
+		 * Act on a hardware LOS edge immediately even when I2C signal
+		 * polling fails, and put non-LOS PHY events back for the retry.
+		 */
+		if (phy_events & los_mask) {
+			WRITE_ONCE(xpon->optical_signal, false);
+			airoha_xpon_handle_optical_loss_locked(xpon, phy_events,
+			                                       &delay);
+			phy_events &= ~los_mask;
+		}
+		if (phy_events)
+			atomic_or(phy_events, &xpon->phy_events);
 		xpon->last_start_error = ret;
 		xpon->lifecycle = AIROHA_XPON_ERROR;
 		delay = msecs_to_jiffies(AIROHA_XPON_RETRAIN_RETRY_MS);

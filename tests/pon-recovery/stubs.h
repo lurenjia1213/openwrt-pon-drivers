@@ -43,6 +43,9 @@ static int verbose = 0;
 #define dev_warn_ratelimited dev_warn
 static inline void atomic_set(int *p, int value) { *p = value; }
 static inline int atomic_xchg(int *p, int value) { int old = *p; *p = value; return old; }
+static inline void atomic_or(int mask, int *p) { *p |= mask; }
+#define AIROHA_XEPON_PCS_INT_LASER_LOSS BIT(24)
+#define AIROHA_XGPON_PHY_INT_RX_LOS BIT(0)
 #define regmap_set_bits(...) ((void)0)
 #define regmap_clear_bits(...) ((void)0)
 #define udelay(...) ((void)0)
@@ -56,7 +59,11 @@ static inline int atomic_xchg(int *p, int value) { int old = *p; *p = value; ret
 #define airoha_xpon_xgpon_los(...) (false)
 #define airoha_xpon_leds_update(...) ((void)0)
 #define airoha_xpon_prepare_frontend_locked(...) (0)
-#define airoha_xpon_handle_optical_loss_locked(...) (false)
+static inline bool airoha_xpon_handle_optical_loss_locked(void *xpon, u32 ev, unsigned long *d)
+{
+    (void)xpon; (void)ev; (void)d;
+    return false;
+}
 #define airoha_xpon_xgpon_advance(...) ((void)0)
 #define airoha_xpon_xgpon_drain_ploamd_locked(...) ((void)0)
 #define airoha_xpon_epon_drain_events_locked(...) ((void)0)

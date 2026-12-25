@@ -43,7 +43,6 @@
 #define AIROHA_XEPON_PCS_SYNC_OK           BIT(31)
 #define AIROHA_XEPON_PCS_INT_SYNC_OK       BIT(31)
 #define AIROHA_XEPON_PCS_INT_SYNC_LOSS     BIT(30)
-#define AIROHA_XEPON_PCS_INT_LASER_LOSS    BIT(24)
 #define AIROHA_XEPON_PCS_INT_NO_LASER_LOSS BIT(5)
 #define AIROHA_XEPON_PCS_SFP_RX_LOS        BIT(28)
 #define AIROHA_XEPON_PCS_INT_RX_MASK                                     \
@@ -673,16 +672,16 @@ int airoha_xpon_epon_start_rx(struct airoha_xpon *xpon)
 			WRITE_ONCE(xpon->pcs_profile_valid, true);
 		}
 	}
-	if (ret)
-		return ret;
 
 	/*
 	 * config_rx()/retrain_rx() reset XFI, PCS, and SFP_STATUS polarity.
-	 * Restore the frontend's board-specific BEN polarity before releasing PCS;
-	 * MPCP grants and the frontend TX gate then jointly constrain bursts.
+	 * Always restore the frontend's board-specific BEN/LOS polarity, even
+	 * on failure, so LOS sampling and burst gating never invert.
 	 */
 	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_SFP_STATUS,
 	                     xpon->frontend_link.xepon_sfp_status);
+	if (ret)
+		return ret;
 	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_LOGIC_RESET, 1);
 	usleep_range(1000, 1200);
 	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_STATUS, U32_MAX);
@@ -736,10 +735,8 @@ void airoha_xpon_epon_mask_irqs(struct airoha_xpon *xpon)
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE2, 0);
 	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE3, 0);
-	if (airoha_xpon_epon_is_1g(xpon))
-		airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
-	else
-		airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
+	airoha_pon_phy_write(xpon, AIROHA_GEPON_INT_ENABLE, 0);
+	airoha_pon_phy_write(xpon, AIROHA_XEPON_PCS_INT_ENABLE, 0);
 	atomic_set(&xpon->epon.pending_events, 0);
 	atomic_set(&xpon->epon.pending_error_events, 0);
 }
@@ -1212,8 +1209,8 @@ int airoha_xpon_epon_recover_tx(struct airoha_xpon *xpon)
 {
 	struct airoha_pon_frontend_diagnostics diagnostics = {};
 	const struct airoha_xpon_mode_info *mode;
-	bool forced = xpon->epon.frontend_reset_forced ||
-	              xpon->epon.frontend_reload_forced;
+	bool reload_forced = xpon->epon.frontend_reload_forced;
+	bool forced = xpon->epon.frontend_reset_forced || reload_forced;
 	int ret;
 
 	if (!xpon->epon.frontend_reset_pending && !forced)
@@ -1222,6 +1219,7 @@ int airoha_xpon_epon_recover_tx(struct airoha_xpon *xpon)
 	if (!xpon->tx_armed || !airoha_xpon_mode_is_epon(xpon->active_mode)) {
 		xpon->epon.frontend_reset_pending = false;
 		xpon->epon.frontend_reset_forced = false;
+		xpon->epon.frontend_reload_forced = false;
 		return 0;
 	}
 
@@ -1234,6 +1232,7 @@ int airoha_xpon_epon_recover_tx(struct airoha_xpon *xpon)
 
 	xpon->epon.frontend_reset_pending = false;
 	xpon->epon.frontend_reset_forced = false;
+	xpon->epon.frontend_reload_forced = false;
 
 	mode = airoha_xpon_mode_info(xpon->active_mode);
 	if (!mode)
@@ -1264,9 +1263,10 @@ int airoha_xpon_epon_recover_tx(struct airoha_xpon *xpon)
 	 * report TX ready afterwards, which covers the same fault one second
 	 * after the gate opens instead of three MPCP periods later.
 	 */
-	if (!xpon->epon.frontend_reload_forced &&
+	if (!reload_forced &&
 	    xpon->epon.tx_rearm_count < AIROHA_EPON_TX_REARM_ATTEMPTS) {
 		xpon->epon.tx_rearm_count++;
+		xpon->frontend_prepared = false;
 		ret = airoha_pon_frontend_prepare(xpon->frontend,
 		                                  mode->frontend_mode);
 		if (ret) {
@@ -1278,6 +1278,7 @@ int airoha_xpon_epon_recover_tx(struct airoha_xpon *xpon)
 				AIROHA_EPON_TX_REARM_RETRY_MS);
 			return ret;
 		}
+		xpon->frontend_prepared = true;
 
 		xpon->epon.registered_timeout_streak = 0;
 		WRITE_ONCE(xpon->epon.requests_since_message, 0);
@@ -1306,9 +1307,12 @@ int airoha_xpon_epon_recover_tx(struct airoha_xpon *xpon)
 		         "optical frontend cannot reload firmware; restarting the PCS only\n");
 		ret = 0;
 	} else if (!ret) {
+		xpon->frontend_prepared = false;
 		xpon->epon.frontend_reset_count++;
 		ret = airoha_pon_frontend_prepare(xpon->frontend,
 		                                  mode->frontend_mode);
+		if (!ret)
+			xpon->frontend_prepared = true;
 	}
 
 	if (ret) {
@@ -1321,7 +1325,6 @@ int airoha_xpon_epon_recover_tx(struct airoha_xpon *xpon)
 	xpon->epon.registered_timeout_streak = 0;
 	WRITE_ONCE(xpon->epon.requests_since_message, 0);
 	xpon->epon.tx_rearm_count = 0;
-	xpon->epon.frontend_reload_forced = false;
 	xpon->epon.frontend_reset_after =
 		jiffies + msecs_to_jiffies(AIROHA_EPON_TX_WEDGE_RETRY_MS);
 
@@ -1369,6 +1372,13 @@ int airoha_xpon_epon_advance(struct airoha_xpon *xpon, u32 phy_events,
 	if (xpon->epon.pcs_synced) {
 		xpon->epon.pcs_synced = false;
 		xpon->epon.sync_loss_count++;
+		WRITE_ONCE(xpon->tx_armed, false);
+		ret = airoha_pon_frontend_set_tx_enable(xpon->frontend, false);
+		if (ret)
+			dev_warn_ratelimited(
+				xpon->dev,
+				"failed to disable optical frontend burst gate on PCS sync loss: %d\n",
+				ret);
 		dev_warn_ratelimited(
 			xpon->dev,
 			"EPON PCS synchronization lost: PHY events=0x%08x\n",
