@@ -42,6 +42,8 @@ static void airoha_xpon_xgpon_stop_mac_interfaces(struct airoha_xpon *xpon,
 			AIROHA_XGPON_MBI_MPI_STOP_DONE_MASK,
 		1, 3000);
 	if (ret)
+		xpon->stats.mbi_stop_timeout_count++;
+	if (ret)
 		dev_warn_ratelimited(
 			xpon->dev,
 			"timed out stopping XG-PON MBI/MPI (%s), raw=0x%08x\n",
@@ -525,7 +527,8 @@ static int airoha_xpon_xgpon_start_control(struct airoha_xpon *xpon)
 
 	/* Clear bootloader state before enabling activation interrupts. */
 	airoha_xpon_drain_ploamd(xpon);
-	airoha_xpon_clear_mac_errors(xpon, true);
+	/* Preserve software error latches for post-recovery diagnostics. */
+	airoha_xpon_clear_mac_errors(xpon, false);
 	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_STATUS,
 	                   AIROHA_XGPON_INT_ACTIVATION_MASK |
 	                           AIROHA_XGPON_INT_ERROR_MASK);
@@ -707,6 +710,7 @@ void airoha_xpon_xgpon_stop_rx(struct airoha_xpon *xpon)
 
 void airoha_xpon_xgpon_restart_mac(struct airoha_xpon *xpon, const char *reason)
 {
+	xpon->stats.mac_restart_count++;
 	airoha_xpon_xgpon_counters_update(xpon);
 	airoha_xgpon_write(xpon, AIROHA_XGPON_INT_ENABLE, 0);
 	xpon->xgpon_irq_enabled = false;

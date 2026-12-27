@@ -333,6 +333,30 @@ int airoha_xpon_put_status(struct sk_buff *reply, struct airoha_xpon *xpon)
 	                epon ? xpon->epon.full_reinit_count :
 	                       xpon->stats.full_reinit_count))
 		goto out;
+	if (!epon && nla_put_u32(reply, XPON_COUNTERS_RX_MBI_HEADER_OVERRUNS,
+	                        xpon->stats.rx_mbi_header_overrun_irq_count))
+		goto out;
+	if (!epon && nla_put_u32(reply, XPON_COUNTERS_RX_MBI_PAYLOAD_OVERRUNS,
+	                        xpon->stats.rx_mbi_payload_overrun_irq_count))
+		goto out;
+	if (!epon && nla_put_u32(reply, XPON_COUNTERS_LATCHED_FIFO_ERROR,
+	                        READ_ONCE(xpon->stats.latched_fifo_error)))
+		goto out;
+	if (!epon && nla_put_u32(reply, XPON_COUNTERS_LATCHED_TX_ERROR,
+	                        READ_ONCE(xpon->stats.latched_tx_error)))
+		goto out;
+	if (!epon && nla_put_u32(reply, XPON_COUNTERS_LATCHED_RX_ERROR,
+	                        READ_ONCE(xpon->stats.latched_rx_error)))
+		goto out;
+	if (!epon && nla_put_u32(reply, XPON_COUNTERS_LATCHED_BWM_CHECK,
+	                        READ_ONCE(xpon->stats.latched_bwm_check)))
+		goto out;
+	if (!epon && nla_put_u32(reply, XPON_COUNTERS_MAC_RESTARTS,
+	                        xpon->stats.mac_restart_count))
+		goto out;
+	if (!epon && nla_put_u32(reply, XPON_COUNTERS_MBI_STOP_TIMEOUTS,
+	                        xpon->stats.mbi_stop_timeout_count))
+		goto out;
 	nla_nest_end(reply, group);
 	ret = 0;
 out:

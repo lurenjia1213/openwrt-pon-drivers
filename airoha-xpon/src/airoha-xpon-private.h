@@ -196,6 +196,8 @@ struct airoha_xpon_stats {
 	unsigned int tx_late_error_count;
 	unsigned int tx_resync_count;
 	unsigned int tx_resync_failure_count;
+	unsigned int mac_restart_count;
+	unsigned int mbi_stop_timeout_count;
 	u32 latched_fifo_error;
 	u32 latched_tx_error;
 	u32 latched_rx_error;

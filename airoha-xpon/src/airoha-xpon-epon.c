@@ -900,7 +900,7 @@ static void airoha_xpon_epon_complete_registration(struct airoha_xpon *xpon)
 	xpon->lifecycle = AIROHA_XPON_OPERATIONAL;
 	airoha_xpon_oam_set_link(xpon->oam, true, xpon->epon.llid,
 	                         xpon->epon.channel);
-	airoha_xpon_set_data_path_link(xpon, true);
+	airoha_xpon_set_data_path_link(xpon, READ_ONCE(xpon->service_ready));
 	airoha_xpon_leds_update(xpon);
 	dev_info(xpon->dev, "EPON LLID0 registered: LLID=0x%04x\n",
 	         xpon->epon.llid);

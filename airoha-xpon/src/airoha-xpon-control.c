@@ -358,6 +358,8 @@ static ssize_t service_ready_store(struct device *dev,
 		ret = -ENOLINK;
 	} else {
 		WRITE_ONCE(xpon->service_ready, ready);
+		airoha_xpon_set_data_path_link(
+			xpon, ready && xpon->data_path.configured);
 		airoha_xpon_leds_update(xpon);
 		ret = 0;
 	}

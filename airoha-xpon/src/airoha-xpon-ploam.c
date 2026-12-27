@@ -83,7 +83,7 @@ int airoha_xpon_try_arm_upstream(struct airoha_xpon *xpon)
 	}
 	WRITE_ONCE(xpon->tx_armed, true);
 	if (xpon->staged_profile_valid) {
-		airoha_xpon_clear_mac_errors(xpon, true);
+		airoha_xpon_clear_mac_errors(xpon, false);
 		airoha_xgpon_write(xpon, AIROHA_XGPON_US_PROF_VLD,
 		                   xpon->staged_profile_valid);
 	}
@@ -102,6 +102,7 @@ static int airoha_xpon_set_gem(struct airoha_xpon *xpon, u16 gem_id, bool valid,
 void airoha_xpon_clear_assignment(struct airoha_xpon *xpon)
 {
 	unsigned int i;
+	u8 old_count = xpon->data_path.count;
 
 	/* Withdraw OMCI, burst gate, data path, GEM table, and ONU-ID in order. */
 	airoha_xpon_omci_set_link(xpon->omci, false, AIROHA_XGPON_BROADCAST_ID,
@@ -133,8 +134,14 @@ void airoha_xpon_clear_assignment(struct airoha_xpon *xpon)
 	WRITE_ONCE(xpon->onu_id, 0x3ff);
 	xpon->eqd = 0;
 	WRITE_ONCE(xpon->service_ready, false);
+	/* Keep the userspace-requested mappings across a MAC epoch reset. The
+	 * hardware GEM/T-CONT state is gone, but Assign_Alloc-ID can replay it. */
+	if (old_count && !xpon->data_path.pending_count) {
+		memcpy(xpon->data_path.pending, xpon->data_path.entries,
+		       sizeof(xpon->data_path.entries[0]) * old_count);
+		WRITE_ONCE(xpon->data_path.pending_count, old_count);
+	}
 	xpon->data_path.count = 0;
-	WRITE_ONCE(xpon->data_path.pending_count, 0);
 	atomic_set(&xpon->data_path_retry_pending, 0);
 	xpon->data_path.configured = false;
 }
@@ -377,8 +384,6 @@ static int airoha_xpon_apply_data_paths_locked(
 		if (ret)
 			goto out_ploam;
 	}
-	WRITE_ONCE(xpon->data_path.pending_count, 0);
-
 	/* Keep Linux TX queues stopped until the complete flow table is active. */
 	airoha_xpon_set_data_path_link(xpon, false);
 	for (i = 0; i < count; i++) {
@@ -427,7 +432,8 @@ static int airoha_xpon_apply_data_paths_locked(
 		xpon->data_path.tcont = 0;
 	}
 	xpon->data_path.configured = true;
-	airoha_xpon_set_data_path_link(xpon, true);
+	WRITE_ONCE(xpon->data_path.pending_count, 0);
+	airoha_xpon_set_data_path_link(xpon, READ_ONCE(xpon->service_ready));
 	dev_info(xpon->dev, "data paths mapped: count=%u\n", count);
 	goto out_ploam;
 
@@ -446,7 +452,7 @@ err_rollback:
 			                    !next[i].multicast, false);
 	}
 	if (xpon->data_path.configured)
-		airoha_xpon_set_data_path_link(xpon, true);
+		airoha_xpon_set_data_path_link(xpon, READ_ONCE(xpon->service_ready));
 
 out_ploam:
 	mutex_unlock(&xpon->ploam_lock);
@@ -502,17 +508,15 @@ void airoha_xpon_retry_data_paths(struct airoha_xpon *xpon)
 	ret = airoha_xpon_apply_data_paths_locked(xpon, xpon->data_path.pending,
 	                                          count);
 	if (ret) {
+		atomic_set(&xpon->data_path_retry_pending, 1);
 		if (ret != -EAGAIN)
 			dev_warn(xpon->dev, "deferred data paths failed: %d\n",
 			         ret);
 		return;
 	}
 
-	/*
-	 * Only unicast lookups defer, so the applied set carries a service GEM.
-	 * pond cleared service_ready on -EAGAIN and learns of this apply late.
-	 */
-	WRITE_ONCE(xpon->service_ready, true);
+	/* service_ready is an operator policy bit. Applying deferred mappings must
+	 * not authenticate or expose the data path implicitly. */
 	airoha_xpon_leds_update(xpon);
 }
 
@@ -677,7 +681,7 @@ static int airoha_xpon_program_profile(struct airoha_xpon *xpon,
 	}
 
 	/* Clear stale W1C errors before publishing profile validity. */
-	airoha_xpon_clear_mac_errors(xpon, true);
+	airoha_xpon_clear_mac_errors(xpon, false);
 	airoha_xgpon_write(xpon, AIROHA_XGPON_US_PROF_VLD, valid_reg);
 
 	return 0;
@@ -1061,9 +1065,14 @@ static int airoha_xpon_accept_ranging_time(struct airoha_xpon *xpon,
 		ret = airoha_xpon_send_ack(xpon, message[3],
 		                           AIROHA_XGPON_PLOAM_ACK_OK);
 		xpon->lifecycle = AIROHA_XPON_OPERATIONAL;
+		if (xpon->data_path.pending_count) {
+			/* drain_ploamd() holds ploam_lock. Let link_work apply the
+			 * mapping after the lock is released. */
+			atomic_set(&xpon->data_path_retry_pending, 1);
+		}
 		airoha_xpon_update_omci_link(xpon);
 		if (xpon->data_path.configured && xpon->pon_netdev)
-			airoha_xpon_set_data_path_link(xpon, true);
+			airoha_xpon_set_data_path_link(xpon, READ_ONCE(xpon->service_ready));
 		dev_info(xpon->dev, "PLOAM: entered O5, EqD=0x%08x, ACK=%d\n",
 		         eqd, ret);
 		return ret;

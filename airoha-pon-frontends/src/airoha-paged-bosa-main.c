@@ -377,6 +377,12 @@ static int bosa_probe(struct i2c_client *client)
 		                     "failed to acquire TX_DISABLE GPIO\n");
 
 	calibration_ret = bosa_load_calibration(bosa);
+	/* NVMEM may appear after the I2C device. Preserve probe deferral so the
+	 * provider is reprobed with calibration instead of being published as
+	 * permanently invalid. */
+	if (calibration_ret == -EPROBE_DEFER)
+		return dev_err_probe(dev, calibration_ret,
+		                     "calibration NVMEM is not ready\n");
 	if (!calibration_ret)
 		calibrated = bosa_chip_by_id(bosa->calibration_id);
 	configured = device_get_match_data(dev);
