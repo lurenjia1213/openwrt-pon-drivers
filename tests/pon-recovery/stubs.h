@@ -68,7 +68,8 @@ static inline bool airoha_xpon_handle_optical_loss_locked(void *xpon, u32 ev, un
 #define airoha_xpon_xgpon_drain_ploamd_locked(...) ((void)0)
 #define airoha_xpon_epon_drain_events_locked(...) ((void)0)
 enum { AIROHA_XPON_RESTART_DEACTIVATE = 1, AIROHA_XPON_RESTART_MBI_OVERRUN,
-       AIROHA_XPON_RESTART_AES_TIMEOUT };
+       AIROHA_XPON_RESTART_AES_TIMEOUT,
+       AIROHA_XPON_RESTART_O5_TX_SYNC_TIMEOUT };
 #define airoha_xpon_xgpon_restart_mac(...) ((void)0)
 #define airoha_xpon_retry_data_paths(...) ((void)0)
 #define airoha_xpon_xgpon_note_serial_number(...) ((void)0)

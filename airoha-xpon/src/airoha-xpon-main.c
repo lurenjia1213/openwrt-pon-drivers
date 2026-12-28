@@ -547,6 +547,9 @@ static void airoha_xpon_link_work(struct work_struct *work)
 		case AIROHA_XPON_RESTART_AES_TIMEOUT:
 			airoha_xpon_xgpon_restart_mac(xpon, "AES key switch timeout");
 			break;
+		case AIROHA_XPON_RESTART_O5_TX_SYNC_TIMEOUT:
+			airoha_xpon_xgpon_restart_mac(xpon, "O4->O5 TX sync timeout");
+			break;
 		}
 		if (atomic_xchg(&xpon->data_path_retry_pending, 0))
 			airoha_xpon_retry_data_paths(xpon);
